@@ -2,8 +2,8 @@ import type { ElectrobunConfig } from "electrobun";
 
 export default {
   app: {
-    name: "BacklogSmith Validation",
-    identifier: "dev.p233.backlogsmith.validation",
+    name: "BacklogSmith",
+    identifier: "dev.p233.backlogsmith",
     version: "0.1.0",
   },
   build: {

@@ -1,8 +1,18 @@
 # BacklogSmith
 
-Electrobun validation spike for a local-first, repository-aware task planner and coding-agent dispatcher.
+A local-first, repository-aware task planner and coding-agent dispatcher built with Electrobun.
 
-This repository currently validates the desktop runtime boundary rather than implementing the product backlog UI. It proves that an Electrobun application can own SQLite state, read bounded Git metadata, start Codex App Server over stdio JSONL, and inspect the user's existing Codex authentication without storing credentials.
+BacklogSmith keeps rough product and engineering tasks attached to the repository they affect. The current milestone provides a persistent task Inbox while retaining the original Electrobun, SQLite, Git, and Codex App Server diagnostics.
+
+## Current milestone
+
+- Open an absolute Git repository path and resolve it to its canonical Git root.
+- Read only bounded Git metadata: branch, HEAD, and working-tree status.
+- Capture raw tasks and notes in the Bun-owned SQLite database.
+- Complete, reopen, and delete tasks through an allowlisted typed RPC boundary.
+- Return a complete authoritative workspace snapshot after every mutation.
+
+The next milestone will snapshot lightweight repository context, ask Codex to merge and order selected Inbox tasks, and persist the resulting plan with prompts and acceptance criteria. Dispatch remains user-controlled.
 
 ## Requirements
 

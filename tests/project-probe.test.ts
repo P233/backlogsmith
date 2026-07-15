@@ -5,6 +5,12 @@ import { join } from "node:path";
 import { probeProject } from "../src/bun/project-probe";
 
 describe("probeProject", () => {
+  test("rejects relative paths at the process boundary", async () => {
+    await expect(probeProject("relative/project")).rejects.toThrow(
+      "Project path must be absolute",
+    );
+  });
+
   test("reports a readable non-Git directory without scanning files", async () => {
     const directory = await mkdtemp(join(tmpdir(), "backlogsmith-project-"));
     try {

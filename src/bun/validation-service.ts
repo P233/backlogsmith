@@ -4,9 +4,9 @@ import type {
   ValidationCheck,
   ValidationSnapshot,
 } from "../shared/rpc";
+import type { AppStore } from "./app-store";
 import { CodexAppServerProbe, resolveCodexCli } from "./codex";
 import { probeProject } from "./project-probe";
-import { ValidationStore } from "./validation-store";
 
 const validationInputSchema = z.object({
   projectPath: z.string().trim().max(4096).optional(),
@@ -58,7 +58,7 @@ export class ValidationService {
   private activeRun: Promise<ValidationSnapshot> | null = null;
   private listener: ((snapshot: ValidationSnapshot) => void) | null = null;
 
-  constructor(private readonly store: ValidationStore) {}
+  constructor(private readonly store: AppStore) {}
 
   setListener(listener: (snapshot: ValidationSnapshot) => void): void {
     this.listener = listener;
@@ -92,7 +92,6 @@ export class ValidationService {
 
   async shutdown(): Promise<void> {
     await this.appServer.stop();
-    this.store.close();
   }
 
   private async execute(projectPath: string | null): Promise<ValidationSnapshot> {
@@ -186,7 +185,7 @@ export class ValidationService {
     this.snapshot.project = await projectTask;
     this.snapshot.overall = deriveOverall(this.snapshot);
     try {
-      this.store.record(this.snapshot);
+      this.store.recordValidation(this.snapshot);
     } catch (error) {
       this.snapshot.database = {
         status: "fail",

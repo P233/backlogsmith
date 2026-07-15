@@ -140,7 +140,7 @@ export class CodexAppServerProbe {
     await client.request("initialize", {
       clientInfo: {
         name: "backlogsmith_validation",
-        title: "BacklogSmith Validation",
+        title: "BacklogSmith",
         version: "0.1.0",
       },
     });

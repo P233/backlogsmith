@@ -2,8 +2,9 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { BrowserView, BrowserWindow, Updater, Utils } from "electrobun/bun";
 import type { BacklogSmithRPC } from "../shared/rpc";
+import { AppStore } from "./app-store";
+import { TaskService } from "./task-service";
 import { ValidationService } from "./validation-service";
-import { ValidationStore } from "./validation-store";
 
 const DEV_SERVER_URL = "http://localhost:5173";
 
@@ -20,39 +21,44 @@ async function getMainViewUrl(): Promise<string> {
 }
 
 mkdirSync(Utils.paths.userData, { recursive: true });
-const store = new ValidationStore(join(Utils.paths.userData, "validation.sqlite"));
-const service = new ValidationService(store);
+const store = new AppStore(join(Utils.paths.userData, "backlogsmith.sqlite"));
+const validationService = new ValidationService(store);
+const taskService = new TaskService(store);
 
 const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
   maxRequestTime: 60_000,
   handlers: {
     requests: {
-      getValidationStatus: () => service.getSnapshot(),
-      runValidation: (params) => service.run(params),
-      stopAppServer: () => service.stopAppServer(),
+      getValidationStatus: () => validationService.getSnapshot(),
+      runValidation: (params) => validationService.run(params),
+      stopAppServer: () => validationService.stopAppServer(),
+      loadWorkspace: (params) => taskService.load(params),
+      createTask: (params) => taskService.create(params),
+      setTaskStatus: (params) => taskService.setStatus(params),
+      deleteTask: (params) => taskService.delete(params),
     },
     messages: {},
   },
 });
 
 const mainWindow = new BrowserWindow({
-  title: "BacklogSmith Validation",
+  title: "BacklogSmith",
   url: await getMainViewUrl(),
   rpc,
   frame: {
-    width: 1080,
-    height: 760,
+    width: 1180,
+    height: 820,
     x: 120,
     y: 100,
   },
 });
 
-service.setListener((snapshot) => {
+validationService.setListener((snapshot) => {
   mainWindow.webview.rpc?.send.validationUpdated(snapshot);
 });
 
 mainWindow.webview.on("dom-ready", () => {
-  mainWindow.webview.rpc?.send.validationUpdated(service.getSnapshot());
+  mainWindow.webview.rpc?.send.validationUpdated(validationService.getSnapshot());
 });
 
 let isClosing = false;
@@ -61,5 +67,8 @@ mainWindow.on("close", () => {
     return;
   }
   isClosing = true;
-  void service.shutdown().finally(() => Utils.quit());
+  void validationService.shutdown().finally(() => {
+    store.close();
+    Utils.quit();
+  });
 });

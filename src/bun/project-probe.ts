@@ -29,10 +29,10 @@ async function runGit(projectPath: string, args: string[]): Promise<string> {
 }
 
 export async function probeProject(inputPath: string): Promise<ProjectProbeResult> {
-  const projectPath = resolve(inputPath);
-  if (!isAbsolute(projectPath)) {
+  if (!isAbsolute(inputPath)) {
     throw new Error("Project path must be absolute");
   }
+  const projectPath = resolve(inputPath);
   const projectStat = await stat(projectPath);
   if (!projectStat.isDirectory()) {
     throw new Error("Project path is not a directory");
