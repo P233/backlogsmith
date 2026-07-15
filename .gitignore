@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+artifacts/
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store
