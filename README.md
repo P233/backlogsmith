@@ -52,3 +52,5 @@ bun run build:canary
 - The macOS ChatGPT-bundled Codex binary is a development fallback only. Production should use a supported user-installed CLI or an approved distribution strategy.
 
 See [docs/validation.md](docs/validation.md) for current evidence and remaining release gates.
+
+See [docs/mcp-workflow.md](docs/mcp-workflow.md) for the project MCP configuration, runtime prerequisites, and Bun-specific Wallaby fallback.

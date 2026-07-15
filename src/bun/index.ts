@@ -6,7 +6,7 @@ import { AppStore } from "./app-store";
 import { TaskService } from "./task-service";
 import { ValidationService } from "./validation-service";
 
-const DEV_SERVER_URL = "http://localhost:5173";
+const DEV_SERVER_URL = "http://127.0.0.1:5183";
 
 async function getMainViewUrl(): Promise<string> {
   if ((await Updater.localInfo.channel()) === "dev") {
