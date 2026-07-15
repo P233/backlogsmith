@@ -201,7 +201,7 @@ export class JsonRpcProcess {
     if (request.id !== undefined) {
       this.write({
         id: request.id,
-        error: { code: -32601, message: "Validation client does not handle server requests" },
+        error: { code: -32601, message: "BacklogSmith does not handle this server request" },
       });
       return;
     }

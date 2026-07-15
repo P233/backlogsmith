@@ -1,23 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { AppStore } from "../src/bun/app-store";
 import { TaskService } from "../src/bun/task-service";
-import type { ProjectProbeResult } from "../src/bun/project-probe";
+import type { ProjectContext } from "../src/shared/rpc";
 
-const gitProject: ProjectProbeResult = {
-  path: "/repo/nested",
-  kind: "git",
-  gitRoot: "/repo",
+const projectContext: ProjectContext = {
+  root: "/repo",
+  name: "repo",
   branch: "main",
   head: "34926e3a0123456789",
   dirty: false,
 };
 
-function serviceFor(project = gitProject) {
+function serviceFor(project = projectContext) {
   const store = new AppStore(":memory:");
   const service = new TaskService(store, {
     createId: () => "79d4df1f-8e76-43ce-86dd-0ee1526ee935",
     now: () => new Date("2026-07-15T12:00:00.000Z"),
-    probe: async () => project,
+    resolveProject: async () => project,
   });
   return { service, store };
 }
@@ -34,6 +33,7 @@ describe("TaskService", () => {
         dirty: false,
       },
       tasks: [],
+      plans: [],
     });
     store.close();
   });
@@ -73,13 +73,11 @@ describe("TaskService", () => {
   });
 
   test("rejects directories that are not Git repositories", async () => {
-    const { service, store } = serviceFor({
-      path: "/directory",
-      kind: "directory",
-      gitRoot: null,
-      branch: null,
-      head: null,
-      dirty: null,
+    const store = new AppStore(":memory:");
+    const service = new TaskService(store, {
+      resolveProject: async () => {
+        throw new Error("BacklogSmith requires a readable Git repository");
+      },
     });
     await expect(service.load({ projectPath: "/directory" })).rejects.toThrow(
       "requires a readable Git repository",

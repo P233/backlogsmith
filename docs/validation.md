@@ -13,6 +13,8 @@ Host: macOS arm64
 | JSONL transport | Pass | Partial lines, multiple messages, malformed input, size limits, timeout/error context, and a fake App Server handshake are covered |
 | Codex App Server | Pass | Codex CLI 0.144.2 completed `initialize`, `initialized`, `account/read`, and `account/rateLimits/read` over stdio |
 | Existing subscription | Pass | App Server reported ChatGPT-backed authentication with a Plus plan; no API key was supplied |
+| Planning contract | Pass | Fake App Server coverage proves structured output, notification ordering, read-only sandboxing, no approvals, ephemeral threads, subscription-only authentication, exact task coverage, and immutable plan persistence |
+| Repository context budget | Pass | Tests prove that planning reads only bounded Git metadata, the root tree, and allowlisted root configuration or architecture files |
 | Electrobun web build | Pass | Vite production assets built successfully |
 | Electrobun macOS package | Pass | Electrobun 1.18.1 produced an unsigned canary DMG and update metadata with system WebView/CEF disabled |
 | Packaged desktop launch | Pass | macOS Launch Services started the packaged launcher and Bun main process, which remained alive until the validation run closed it |
@@ -29,6 +31,7 @@ The `codex` command currently found on `PATH` is broken because its npm wrapper 
 - Verify ChatGPT browser login from a clean account state without exposing tokens to the webview.
 - Configure and validate macOS signing/notarization, Windows signing, Linux packaging, and updater hosting.
 - Exercise the packaged React UI with long paths, inaccessible directories, missing Git, and missing Codex.
+- Exercise plan generation with a real Codex subscription and verify the resulting prompts against a representative repository before enabling dispatch.
 
 ## Commands
 
@@ -38,4 +41,5 @@ bun run typecheck
 bun test
 bun run build:canary
 bun run validate:headless /absolute/path/to/repository
+bun run validate:planning /absolute/path/to/repository
 ```

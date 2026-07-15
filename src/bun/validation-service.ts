@@ -5,7 +5,7 @@ import type {
   ValidationSnapshot,
 } from "../shared/rpc";
 import type { AppStore } from "./app-store";
-import { CodexAppServerProbe, resolveCodexCli } from "./codex";
+import { CodexAppServerClient, resolveCodexCli } from "./codex";
 import { probeProject } from "./project-probe";
 
 const validationInputSchema = z.object({
@@ -53,12 +53,14 @@ function deriveOverall(snapshot: ValidationSnapshot): CheckStatus {
 }
 
 export class ValidationService {
-  private readonly appServer = new CodexAppServerProbe();
   private snapshot = initialSnapshot();
   private activeRun: Promise<ValidationSnapshot> | null = null;
   private listener: ((snapshot: ValidationSnapshot) => void) | null = null;
 
-  constructor(private readonly store: AppStore) {}
+  constructor(
+    private readonly store: AppStore,
+    private readonly appServer: CodexAppServerClient,
+  ) {}
 
   setListener(listener: (snapshot: ValidationSnapshot) => void): void {
     this.listener = listener;
@@ -95,7 +97,6 @@ export class ValidationService {
   }
 
   private async execute(projectPath: string | null): Promise<ValidationSnapshot> {
-    await this.appServer.stop();
     this.snapshot = {
       ...initialSnapshot(),
       overall: "running",
@@ -143,15 +144,16 @@ export class ValidationService {
       this.publish();
 
       try {
-        const account = await this.appServer.start(codex.command);
+        const account = await this.appServer.connect(codex.command);
+        const usesChatgptSubscription = account.accountType === "chatgpt";
         const detail =
-          account.accountType === "chatgpt"
+          usesChatgptSubscription
             ? "App Server initialized with ChatGPT-backed Codex authentication"
             : account.accountType === "none"
               ? "App Server initialized, but no Codex account is signed in"
-              : `App Server initialized with ${account.accountType} authentication`;
+              : `App Server initialized with ${account.accountType} authentication; planning requires a ChatGPT subscription sign-in`;
         this.snapshot.appServer = {
-          status: account.accountType === "none" ? "warn" : "pass",
+          status: usesChatgptSubscription ? "pass" : "warn",
           title: "Codex App Server",
           detail,
           metadata: {

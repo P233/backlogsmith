@@ -43,9 +43,39 @@ export interface ProjectContext {
   dirty: boolean;
 }
 
+export interface PlanSourceTask {
+  id: string;
+  title: string;
+  details: string;
+}
+
+export interface PlanItem {
+  title: string;
+  description: string;
+  prompt: string;
+  acceptanceCriteria: string[];
+  sourceTaskIds: string[];
+}
+
+export interface PlanRecord {
+  id: string;
+  projectPath: string;
+  repositoryHead: string;
+  repositoryDirty: boolean;
+  title: string;
+  summary: string;
+  sourceTasks: PlanSourceTask[];
+  contextFiles: string[];
+  items: PlanItem[];
+  risks: string[];
+  model: string;
+  createdAt: string;
+}
+
 export interface WorkspaceSnapshot {
   project: ProjectContext;
   tasks: TaskItem[];
+  plans: PlanRecord[];
 }
 
 export type BacklogSmithRPC = {
@@ -77,6 +107,10 @@ export type BacklogSmithRPC = {
       };
       deleteTask: {
         params: { projectPath: string; id: string };
+        response: WorkspaceSnapshot;
+      };
+      createPlan: {
+        params: { projectPath: string; taskIds: string[] };
         response: WorkspaceSnapshot;
       };
     };

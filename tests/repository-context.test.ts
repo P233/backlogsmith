@@ -1,0 +1,66 @@
+import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { collectRepositoryContext } from "../src/bun/repository-context";
+import type { ProjectContext } from "../src/shared/rpc";
+
+const project: ProjectContext = {
+  root: "/repo",
+  name: "repo",
+  branch: "main",
+  head: "abc123",
+  dirty: true,
+};
+
+describe("collectRepositoryContext", () => {
+  test("captures bounded metadata and allowlisted project files only", async () => {
+    const requestedFiles: string[] = [];
+    const result = await collectRepositoryContext(project, {
+      runGit: async (_path, args) => {
+        if (args[0] === "ls-tree") return "src\npackage.json\nREADME.md";
+        if (args[0] === "status") return " M src/main.ts\n?? notes.txt";
+        return "abc123\tCurrent work\ndef456\tPrevious work";
+      },
+      readFile: async (path) => {
+        requestedFiles.push(path);
+        return path.endsWith("package.json") ? '{"name":"repo"}' : null;
+      },
+    });
+
+    expect(result.project).toEqual({
+      name: "repo",
+      branch: "main",
+      head: "abc123",
+      dirty: true,
+    });
+    expect(result.topLevelEntries).toEqual(["src", "package.json", "README.md"]);
+    expect(result.workingTreeChanges).toEqual(["M src/main.ts", "?? notes.txt"]);
+    expect(result.files).toEqual([
+      { path: "package.json", content: '{"name":"repo"}', truncated: false },
+    ]);
+    expect(requestedFiles.every((path) => !path.endsWith("src/main.ts"))).toBeTrue();
+  });
+
+  test("does not follow allowlisted files that are symbolic links", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "backlogsmith-context-"));
+    const repository = join(directory, "repository");
+    const secret = join(directory, "secret.txt");
+    await mkdir(repository);
+    await writeFile(secret, "must not leave the local machine", "utf8");
+    await symlink(secret, join(repository, "AGENTS.md"));
+    await writeFile(join(repository, "package.json"), '{"name":"safe"}', "utf8");
+
+    try {
+      const result = await collectRepositoryContext(
+        { ...project, root: repository },
+        { runGit: async () => "" },
+      );
+      expect(result.files).toEqual([
+        { path: "package.json", content: '{"name":"safe"}', truncated: false },
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

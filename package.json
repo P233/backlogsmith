@@ -8,7 +8,7 @@
     "start": "vite build && electrobun dev",
     "dev": "electrobun dev --watch",
     "dev:hmr": "concurrently \"bun run hmr\" \"bun run start\"",
-    "dev:ninja": "console-ninja bun run dev:hmr",
+    "dev:ninja": "concurrently \"bun run hmr\" \"console-ninja bun run start\"",
     "hmr": "vite --host 127.0.0.1 --port 5183 --strictPort",
     "build:web": "vite build",
     "build:canary": "vite build && electrobun build --env=canary",
@@ -16,6 +16,7 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "validate:headless": "bun run scripts/validate-codex.ts",
+    "validate:planning": "bun run scripts/validate-planning.ts",
     "check": "bun run lint && bun run typecheck && bun run test && bun run build:web"
   },
   "dependencies": {

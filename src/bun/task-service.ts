@@ -1,11 +1,11 @@
-import { basename } from "node:path";
 import { z } from "zod";
 import type {
   ProjectContext,
   WorkspaceSnapshot,
 } from "../shared/rpc";
 import type { AppStore } from "./app-store";
-import { probeProject, type ProjectProbeResult } from "./project-probe";
+import { resolveProjectContext } from "./workspace-context";
+import { createWorkspaceSnapshot } from "./workspace-snapshot";
 
 const projectPathSchema = z.string().trim().min(1).max(4096);
 const taskIdSchema = z.string().uuid();
@@ -31,13 +31,13 @@ const setTaskStatusSchema = taskMutationSchema.extend({
 interface TaskServiceDependencies {
   createId?: () => string;
   now?: () => Date;
-  probe?: (projectPath: string) => Promise<ProjectProbeResult>;
+  resolveProject?: (projectPath: string) => Promise<ProjectContext>;
 }
 
 export class TaskService {
   private readonly createId: () => string;
   private readonly now: () => Date;
-  private readonly probe: (projectPath: string) => Promise<ProjectProbeResult>;
+  private readonly resolveProject: (projectPath: string) => Promise<ProjectContext>;
 
   constructor(
     private readonly store: AppStore,
@@ -45,17 +45,17 @@ export class TaskService {
   ) {
     this.createId = dependencies.createId ?? (() => crypto.randomUUID());
     this.now = dependencies.now ?? (() => new Date());
-    this.probe = dependencies.probe ?? probeProject;
+    this.resolveProject = dependencies.resolveProject ?? resolveProjectContext;
   }
 
   async load(input: unknown): Promise<WorkspaceSnapshot> {
     const { projectPath } = loadWorkspaceSchema.parse(input);
-    return this.snapshot(await this.projectContext(projectPath));
+    return createWorkspaceSnapshot(this.store, await this.resolveProject(projectPath));
   }
 
   async create(input: unknown): Promise<WorkspaceSnapshot> {
     const parsed = createTaskSchema.parse(input);
-    const project = await this.projectContext(parsed.projectPath);
+    const project = await this.resolveProject(parsed.projectPath);
     const timestamp = this.now().toISOString();
     this.store.createTask({
       id: this.createId(),
@@ -66,12 +66,12 @@ export class TaskService {
       createdAt: timestamp,
       updatedAt: timestamp,
     });
-    return this.snapshot(project);
+    return createWorkspaceSnapshot(this.store, project);
   }
 
   async setStatus(input: unknown): Promise<WorkspaceSnapshot> {
     const parsed = setTaskStatusSchema.parse(input);
-    const project = await this.projectContext(parsed.projectPath);
+    const project = await this.resolveProject(parsed.projectPath);
     const updated = this.store.setTaskStatus(
       parsed.id,
       project.root,
@@ -81,36 +81,15 @@ export class TaskService {
     if (!updated) {
       throw new Error("Task was not found in this repository");
     }
-    return this.snapshot(project);
+    return createWorkspaceSnapshot(this.store, project);
   }
 
   async delete(input: unknown): Promise<WorkspaceSnapshot> {
     const parsed = taskMutationSchema.parse(input);
-    const project = await this.projectContext(parsed.projectPath);
+    const project = await this.resolveProject(parsed.projectPath);
     if (!this.store.deleteTask(parsed.id, project.root)) {
       throw new Error("Task was not found in this repository");
     }
-    return this.snapshot(project);
-  }
-
-  private async projectContext(projectPath: string): Promise<ProjectContext> {
-    const result = await this.probe(projectPath);
-    if (result.kind !== "git" || !result.gitRoot || !result.branch || !result.head) {
-      throw new Error("BacklogSmith requires a readable Git repository");
-    }
-    return {
-      root: result.gitRoot,
-      name: basename(result.gitRoot),
-      branch: result.branch,
-      head: result.head,
-      dirty: result.dirty === true,
-    };
-  }
-
-  private snapshot(project: ProjectContext): WorkspaceSnapshot {
-    return {
-      project,
-      tasks: this.store.listTasks(project.root),
-    };
+    return createWorkspaceSnapshot(this.store, project);
   }
 }

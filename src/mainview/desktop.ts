@@ -8,7 +8,7 @@ import type {
 const listeners = new Set<(snapshot: ValidationSnapshot) => void>();
 
 const rpc = Electroview.defineRPC<BacklogSmithRPC>({
-  maxRequestTime: 60_000,
+  maxRequestTime: 240_000,
   handlers: {
     requests: {},
     messages: {
@@ -42,6 +42,8 @@ export const desktopApi = {
     requests().setTaskStatus({ projectPath, id, status }),
   deleteTask: (projectPath: string, id: string) =>
     requests().deleteTask({ projectPath, id }),
+  createPlan: (projectPath: string, taskIds: string[]) =>
+    requests().createPlan({ projectPath, taskIds }),
   subscribe(listener: (snapshot: ValidationSnapshot) => void) {
     listeners.add(listener);
     return () => {

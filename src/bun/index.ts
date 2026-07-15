@@ -3,6 +3,9 @@ import { join } from "node:path";
 import { BrowserView, BrowserWindow, Updater, Utils } from "electrobun/bun";
 import type { BacklogSmithRPC } from "../shared/rpc";
 import { AppStore } from "./app-store";
+import { CodexAppServerClient } from "./codex";
+import { CodexPlanner } from "./codex-planner";
+import { PlanningService } from "./planning-service";
 import { TaskService } from "./task-service";
 import { ValidationService } from "./validation-service";
 
@@ -22,11 +25,16 @@ async function getMainViewUrl(): Promise<string> {
 
 mkdirSync(Utils.paths.userData, { recursive: true });
 const store = new AppStore(join(Utils.paths.userData, "backlogsmith.sqlite"));
-const validationService = new ValidationService(store);
+const appServer = new CodexAppServerClient();
+const validationService = new ValidationService(store, appServer);
 const taskService = new TaskService(store);
+const planningService = new PlanningService(
+  store,
+  new CodexPlanner(appServer),
+);
 
 const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
-  maxRequestTime: 60_000,
+  maxRequestTime: 240_000,
   handlers: {
     requests: {
       getValidationStatus: () => validationService.getSnapshot(),
@@ -36,6 +44,7 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       createTask: (params) => taskService.create(params),
       setTaskStatus: (params) => taskService.setStatus(params),
       deleteTask: (params) => taskService.delete(params),
+      createPlan: (params) => planningService.create(params),
     },
     messages: {},
   },

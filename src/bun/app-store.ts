@@ -1,5 +1,10 @@
 import { Database } from "bun:sqlite";
-import type { TaskItem, TaskStatus, ValidationSnapshot } from "../shared/rpc";
+import type {
+  PlanRecord,
+  TaskItem,
+  TaskStatus,
+  ValidationSnapshot,
+} from "../shared/rpc";
 
 interface ValidationRunRow {
   snapshot_json: string;
@@ -13,6 +18,10 @@ interface TaskRow {
   status: TaskStatus;
   created_at: string;
   updated_at: string;
+}
+
+interface PlanRow {
+  plan_json: string;
 }
 
 function mapTask(row: TaskRow): TaskItem {
@@ -125,6 +134,38 @@ export class AppStore {
     return result.changes === 1;
   }
 
+  recordPlan(plan: PlanRecord, context: unknown, threadId: string): void {
+    this.database
+      .query(
+        `INSERT INTO plans (
+          id, project_path, created_at, thread_id, context_json, plan_json
+        ) VALUES (
+          $id, $projectPath, $createdAt, $threadId, $contextJson, $planJson
+        )`,
+      )
+      .run({
+        id: plan.id,
+        projectPath: plan.projectPath,
+        createdAt: plan.createdAt,
+        threadId,
+        contextJson: JSON.stringify(context),
+        planJson: JSON.stringify(plan),
+      });
+  }
+
+  listPlans(projectPath: string): PlanRecord[] {
+    return this.database
+      .query<PlanRow, [string]>(
+        `SELECT plan_json
+         FROM plans
+         WHERE project_path = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT 20`,
+      )
+      .all(projectPath)
+      .map((row) => JSON.parse(row.plan_json) as PlanRecord);
+  }
+
   close(): void {
     this.database.close(false);
   }
@@ -157,6 +198,19 @@ export class AppStore {
       ON tasks (project_path, created_at DESC);
       INSERT OR IGNORE INTO schema_migrations (version, applied_at)
       VALUES (2, CURRENT_TIMESTAMP);
+
+      CREATE TABLE IF NOT EXISTS plans (
+        id TEXT PRIMARY KEY,
+        project_path TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        context_json TEXT NOT NULL,
+        plan_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS plans_project_created_idx
+      ON plans (project_path, created_at DESC);
+      INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+      VALUES (3, CURRENT_TIMESTAMP);
     `);
   }
 }
