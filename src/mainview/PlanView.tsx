@@ -2,10 +2,20 @@ import { useMemo } from "react";
 import type { PlanRecord } from "../shared/rpc";
 
 interface PlanViewProps {
+  busy: boolean;
+  onDispatch: () => void;
+  onToggleItem: (index: number) => void;
   plan: PlanRecord;
+  selectedItemIndexes: Set<number>;
 }
 
-export function PlanView({ plan }: PlanViewProps) {
+export function PlanView({
+  busy,
+  onDispatch,
+  onToggleItem,
+  plan,
+  selectedItemIndexes,
+}: PlanViewProps) {
   const sourceTitles = useMemo(
     () => new Map(plan.sourceTasks.map((task) => [task.id, task.title])),
     [plan.sourceTasks],
@@ -19,28 +29,62 @@ export function PlanView({ plan }: PlanViewProps) {
           <h2 id="plan-heading">{plan.title}</h2>
           <p>{plan.summary}</p>
         </div>
-        <dl className="bs-plan__metadata">
-          <div>
-            <dt>Model</dt>
-            <dd>{plan.model}</dd>
+        <div className="bs-plan__sidebar">
+          <dl className="bs-plan__metadata">
+            <div>
+              <dt>Model</dt>
+              <dd>{plan.model}</dd>
+            </div>
+            <div>
+              <dt>Repository</dt>
+              <dd>{plan.repositoryHead.slice(0, 8)}{plan.repositoryDirty ? " · dirty" : " · clean"}</dd>
+            </div>
+            <div>
+              <dt>Context</dt>
+              <dd>{plan.contextFiles.length} files</dd>
+            </div>
+          </dl>
+          <div className="bs-plan__dispatch">
+            <span>{selectedItemIndexes.size} selected</span>
+            <button
+              className="bs-button bs-button--primary"
+              type="button"
+              disabled={busy || selectedItemIndexes.size === 0}
+              onClick={onDispatch}
+            >
+              {busy ? "Codex is running…" : "Dispatch to Codex"}
+            </button>
           </div>
-          <div>
-            <dt>Repository</dt>
-            <dd>{plan.repositoryHead.slice(0, 8)}{plan.repositoryDirty ? " · dirty" : " · clean"}</dd>
-          </div>
-          <div>
-            <dt>Context</dt>
-            <dd>{plan.contextFiles.length} files</dd>
-          </div>
-        </dl>
+        </div>
       </header>
 
       <ol className="bs-plan__items">
         {plan.items.map((item, index) => (
           <li key={`${plan.id}-${index}`}>
-            <article className="bs-plan-item">
-              <div className="bs-plan-item__order" aria-hidden="true">
-                {String(index + 1).padStart(2, "0")}
+            <article
+              className="bs-plan-item"
+              data-selected={selectedItemIndexes.has(index)}
+            >
+              <div className="bs-plan-item__rail">
+                <button
+                  className="bs-plan-item__select"
+                  type="button"
+                  aria-label={
+                    selectedItemIndexes.has(index)
+                      ? `Deselect ${item.title}`
+                      : `Select ${item.title} for Codex dispatch`
+                  }
+                  aria-pressed={selectedItemIndexes.has(index)}
+                  disabled={busy}
+                  onClick={() => onToggleItem(index)}
+                >
+                  <span aria-hidden="true">
+                    {selectedItemIndexes.has(index) ? "✓" : ""}
+                  </span>
+                </button>
+                <div className="bs-plan-item__order" aria-hidden="true">
+                  {String(index + 1).padStart(2, "0")}
+                </div>
               </div>
               <div className="bs-plan-item__body">
                 <h3>{item.title}</h3>

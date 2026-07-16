@@ -3,6 +3,9 @@ import { JsonLineDecoder } from "../../src/bun/json-line-decoder";
 const decoder = new JsonLineDecoder();
 let initialized = false;
 const accountType = process.argv.includes("--api-key") ? "apiKey" : "chatgpt";
+let threadMode: "planning" | "workspace" = "planning";
+const slowWorkspace = process.argv.includes("--slow-workspace");
+let pendingWorkspaceTurn = false;
 
 function send(message: unknown): void {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -44,52 +47,139 @@ function handle(value: unknown): void {
     });
     return;
   }
+  if (message.method === "thread/list" && message.id !== undefined) {
+    const params = message.params as { archived?: boolean; cursor?: string | null };
+    send({
+      id: message.id,
+      result: {
+        data: params.archived
+          ? [{
+              cwd: "/repo-archived",
+              updatedAt: 10,
+              recencyAt: null,
+              gitInfo: { originUrl: null },
+            }]
+          : params.cursor
+            ? [{
+                cwd: "/repo-two",
+                updatedAt: 20,
+                recencyAt: 25,
+                gitInfo: { originUrl: "git@example.com:repo-two.git" },
+              }]
+            : [{
+                cwd: "/repo-one",
+                updatedAt: 30,
+                recencyAt: 35,
+                gitInfo: { originUrl: "git@example.com:repo-one.git" },
+              }],
+        nextCursor: params.archived || params.cursor ? null : "next-page",
+      },
+    });
+    return;
+  }
   if (message.method === "thread/start" && message.id !== undefined) {
     const params = message.params as {
       approvalPolicy?: string;
+      developerInstructions?: string;
       ephemeral?: boolean;
+      model?: string;
       sandbox?: string;
     };
+    const isPlanning = params.ephemeral === true && params.sandbox === "read-only";
+    const isWorkspace =
+      params.ephemeral === false &&
+      params.sandbox === "workspace-write" &&
+      params.developerInstructions?.includes("do not create commits") === true;
     if (
       params.approvalPolicy !== "never" ||
-      params.ephemeral !== true ||
-      params.sandbox !== "read-only"
+      params.model !== "gpt-5.3-codex-spark" ||
+      (!isPlanning && !isWorkspace)
     ) {
       send({ id: message.id, error: { code: -32000, message: "Unsafe thread" } });
       return;
     }
+    threadMode = isWorkspace ? "workspace" : "planning";
     send({
       id: message.id,
-      result: { thread: { id: "thread-test" }, model: "test-model" },
+      result: { thread: { id: `thread-${threadMode}` }, model: params.model },
     });
     return;
   }
   if (message.method === "turn/start" && message.id !== undefined) {
-    const params = message.params as { outputSchema?: unknown };
-    if (!params.outputSchema) {
+    const params = message.params as {
+      input?: Array<{ text?: string }>;
+      outputSchema?: unknown;
+    };
+    if (threadMode === "planning" && !params.outputSchema) {
       send({ id: message.id, error: { code: -32000, message: "Missing schema" } });
+      return;
+    }
+    if (threadMode === "workspace" && !params.input?.[0]?.text) {
+      send({ id: message.id, error: { code: -32000, message: "Missing prompt" } });
       return;
     }
     const item = {
       type: "agentMessage",
       id: "message-test",
-      text: JSON.stringify({ title: "Structured result" }),
+      text: threadMode === "planning"
+        ? JSON.stringify({ title: "Structured result" })
+        : "Implemented the approved plan items and ran tests.",
       phase: "final_answer",
       memoryCitation: null,
     };
     send({
       id: message.id,
-      result: { turn: { id: "turn-test", status: "inProgress", items: [] } },
+      result: { turn: { id: `turn-${threadMode}`, status: "inProgress", items: [] } },
     });
+    if (threadMode === "workspace" && slowWorkspace) {
+      pendingWorkspaceTurn = true;
+      return;
+    }
     send({
       method: "item/completed",
-      params: { item, threadId: "thread-test", turnId: "turn-test", completedAtMs: 1 },
+      params: {
+        item,
+        threadId: `thread-${threadMode}`,
+        turnId: `turn-${threadMode}`,
+        completedAtMs: 1,
+      },
     });
     send({
       method: "turn/completed",
       params: {
-        threadId: "thread-test",
-        turn: { id: "turn-test", status: "completed", items: [item], error: null },
+        threadId: `thread-${threadMode}`,
+        turn: {
+          id: `turn-${threadMode}`,
+          status: "completed",
+          items: [item],
+          error: null,
+        },
+      },
+    });
+    return;
+  }
+  if (message.method === "turn/interrupt" && message.id !== undefined) {
+    const params = message.params as { threadId?: string; turnId?: string };
+    if (
+      !pendingWorkspaceTurn ||
+      params.threadId !== "thread-workspace" ||
+      params.turnId !== "turn-workspace"
+    ) {
+      send({ id: message.id, error: { code: -32000, message: "Turn is not active" } });
+      return;
+    }
+    pendingWorkspaceTurn = false;
+    send({ id: message.id, result: {} });
+    send({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-workspace",
+        turn: {
+          id: "turn-workspace",
+          status: "interrupted",
+          items: [],
+          error: null,
+        },
       },
     });
     return;

@@ -1,13 +1,21 @@
-import type { ProjectContext, WorkspaceSnapshot } from "../shared/rpc";
+import type {
+  ProjectRecord,
+  WorktreeContext,
+  WorkspaceSnapshot,
+} from "../shared/rpc";
 import type { AppStore } from "./app-store";
 
 export function createWorkspaceSnapshot(
   store: AppStore,
-  project: ProjectContext,
+  projectRecord: ProjectRecord,
+  project: WorktreeContext,
 ): WorkspaceSnapshot {
   return {
+    repository: projectRecord.repository,
+    worktrees: projectRecord.worktrees,
     project,
-    tasks: store.listTasks(project.root),
-    plans: store.listPlans(project.root),
+    tasks: store.listTasks(project.repositoryId),
+    plans: store.listPlans(project.worktreeId),
+    dispatches: store.listDispatches(project.worktreeId),
   };
 }

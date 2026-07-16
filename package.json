@@ -16,7 +16,9 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "validate:headless": "bun run scripts/validate-codex.ts",
+    "validate:discovery": "bun run scripts/validate-discovery.ts",
     "validate:planning": "bun run scripts/validate-planning.ts",
+    "validate:dispatch": "bun run scripts/validate-dispatch.ts",
     "check": "bun run lint && bun run typecheck && bun run test && bun run build:web"
   },
   "dependencies": {

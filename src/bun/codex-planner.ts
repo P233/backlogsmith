@@ -39,7 +39,6 @@ const PLAN_OUTPUT_SCHEMA = {
             type: "array",
             minItems: 1,
             maxItems: 30,
-            uniqueItems: true,
             items: { type: "string", format: "uuid" },
           },
         },

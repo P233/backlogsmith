@@ -1,9 +1,11 @@
+import { AppStore } from "../src/bun/app-store";
+import { CodexAppServerClient } from "../src/bun/codex";
 import { ValidationService } from "../src/bun/validation-service";
-import { ValidationStore } from "../src/bun/validation-store";
 
 const projectPath = process.argv[2];
-const store = new ValidationStore(":memory:");
-const service = new ValidationService(store);
+const store = new AppStore(":memory:");
+const client = new CodexAppServerClient();
+const service = new ValidationService(store, client);
 
 try {
   const snapshot = await service.run(projectPath ? { projectPath } : {});
@@ -12,5 +14,6 @@ try {
     process.exitCode = 1;
   }
 } finally {
-  await service.shutdown();
+  await client.stop();
+  store.close();
 }

@@ -42,6 +42,19 @@ export interface StructuredTurnResult {
   output: unknown;
 }
 
+export interface StartedWorkspaceTurnResult {
+  threadId: string;
+  turnId: string;
+  model: string;
+  completion: Promise<string>;
+}
+
+export interface CodexWorkspaceHistoryItem {
+  cwd: string;
+  originUrl: string | null;
+  updatedAt: number;
+}
+
 interface CodexCandidate {
   command: string;
   source: CodexCliResolution["source"];
@@ -59,8 +72,26 @@ interface TurnWaiter {
   timeout: ReturnType<typeof setTimeout>;
 }
 
+interface StartTurnOptions {
+  approvalPolicy: "never";
+  cwd: string;
+  developerInstructions: string;
+  ephemeral: boolean;
+  outputSchema?: Record<string, unknown>;
+  prompt: string;
+  sandbox: "read-only" | "workspace-write";
+  timeoutMs: number;
+}
+
+interface ThreadListPage {
+  data: unknown[];
+  nextCursor: string | null;
+}
+
 const CHATGPT_MAC_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex";
-const TURN_TIMEOUT_MS = 180_000;
+const BACKLOGSMITH_CODEX_MODEL = "gpt-5.3-codex-spark";
+const PLANNING_TURN_TIMEOUT_MS = 180_000;
+const WORKSPACE_TURN_TIMEOUT_MS = 30 * 60_000;
 
 async function readText(stream: ReadableStream<Uint8Array>): Promise<string> {
   return await new Response(stream).text();
@@ -192,69 +223,110 @@ export class CodexAppServerClient {
     return { ...summary, usedPercent, resetsAt };
   }
 
+  async listWorkspaceHistory(command: string): Promise<CodexWorkspaceHistoryItem[]> {
+    await this.ensureClient(command);
+    const client = this.requireClient();
+    const byPath = new Map<string, CodexWorkspaceHistoryItem>();
+    for (const archived of [false, true]) {
+      let cursor: string | null = null;
+      do {
+        const page: ThreadListPage = await client.request<ThreadListPage>("thread/list", {
+          archived,
+          cursor,
+          limit: 100,
+          sortKey: "recency_at",
+          sortDirection: "desc",
+          sourceKinds: ["cli", "vscode", "exec", "appServer", "unknown"],
+          useStateDbOnly: true,
+        });
+        for (const value of page.data) {
+          if (!isRecord(value) || typeof value.cwd !== "string" || value.cwd.length === 0) {
+            continue;
+          }
+          const gitInfo = isRecord(value.gitInfo) ? value.gitInfo : null;
+          const item: CodexWorkspaceHistoryItem = {
+            cwd: value.cwd,
+            originUrl:
+              gitInfo && typeof gitInfo.originUrl === "string"
+                ? gitInfo.originUrl
+                : null,
+            updatedAt:
+              typeof value.recencyAt === "number"
+                ? value.recencyAt
+                : typeof value.updatedAt === "number"
+                  ? value.updatedAt
+                  : 0,
+          };
+          const previous = byPath.get(item.cwd);
+          if (!previous || item.updatedAt > previous.updatedAt) {
+            byPath.set(item.cwd, item);
+          }
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    return [...byPath.values()].sort((left, right) => right.updatedAt - left.updatedAt);
+  }
+
   async generateStructuredTurn(
     command: string,
     cwd: string,
     prompt: string,
     outputSchema: Record<string, unknown>,
   ): Promise<StructuredTurnResult> {
-    const account = await this.connect(command);
-    if (account.accountType === "none") {
-      throw new Error("Sign in to Codex before organizing tasks");
-    }
-    if (account.accountType !== "chatgpt") {
-      throw new Error(
-        "BacklogSmith planning requires ChatGPT-backed Codex authentication and will not use API-billed credentials",
-      );
-    }
-    const client = this.requireClient();
-    const threadResult = await client.request<{
-      model: string;
-      thread: { id: string };
-    }>("thread/start", {
-      cwd,
+    await this.requireChatgpt(command, "organizing tasks");
+    const turn = await this.startTurn({
       approvalPolicy: "never",
-      sandbox: "read-only",
-      ephemeral: true,
-      serviceName: "backlogsmith",
+      cwd,
       developerInstructions:
         "You are BacklogSmith's planning engine. Do not call tools, run commands, read files, or modify the workspace. Use only the repository context and tasks supplied in the user message. Return only the requested structured result.",
-    });
-    const turnResult = await client.request<{
-      turn: {
-        id: string;
-        status: string;
-        items?: unknown[];
-        error?: { message?: string } | null;
-      };
-    }>("turn/start", {
-      threadId: threadResult.thread.id,
-      input: [{ type: "text", text: prompt, text_elements: [] }],
+      ephemeral: true,
       outputSchema,
+      prompt,
+      sandbox: "read-only",
+      timeoutMs: PLANNING_TURN_TIMEOUT_MS,
     });
-
-    let responseText: string;
-    if (turnResult.turn.status === "completed") {
-      const messages = agentMessagesFromTurn(turnResult.turn);
-      responseText = messages.at(-1) ?? "";
-    } else if (turnResult.turn.status === "failed") {
-      throw new Error(turnResult.turn.error?.message ?? "Codex planning turn failed");
-    } else {
-      responseText = await this.waitForTurn(turnResult.turn.id);
-    }
-    if (!responseText) {
-      throw new Error("Codex planning turn completed without a final response");
-    }
+    const responseText = await turn.completion;
 
     try {
       return {
-        threadId: threadResult.thread.id,
-        model: threadResult.model,
+        threadId: turn.threadId,
+        model: turn.model,
         output: JSON.parse(responseText) as unknown,
       };
     } catch (error) {
       throw new Error("Codex returned invalid structured planning JSON", { cause: error });
     }
+  }
+
+  async startWorkspaceTurn(
+    command: string,
+    cwd: string,
+    prompt: string,
+  ): Promise<StartedWorkspaceTurnResult> {
+    await this.requireChatgpt(command, "dispatching tasks");
+    return await this.startTurn({
+      approvalPolicy: "never",
+      cwd,
+      developerInstructions:
+        "The BacklogSmith user explicitly approved this dispatch. Work only inside the provided repository, preserve unrelated changes, execute only the supplied plan items, run proportionate verification, and do not create commits.",
+      ephemeral: false,
+      prompt,
+      sandbox: "workspace-write",
+      timeoutMs: WORKSPACE_TURN_TIMEOUT_MS,
+    });
+  }
+
+  async interruptWorkspaceTurn(
+    command: string,
+    threadId: string,
+    turnId: string,
+  ): Promise<void> {
+    await this.ensureClient(command);
+    await this.requireClient().request<Record<string, never>>("turn/interrupt", {
+      threadId,
+      turnId,
+    });
   }
 
   async stop(): Promise<void> {
@@ -265,7 +337,7 @@ export class CodexAppServerClient {
     this.turnMessages.clear();
     for (const waiter of this.turnWaiters.values()) {
       clearTimeout(waiter.timeout);
-      waiter.reject(new Error("Codex App Server stopped before planning completed"));
+      waiter.reject(new Error("Codex App Server stopped before the turn completed"));
     }
     this.turnWaiters.clear();
     await client?.stop();
@@ -321,6 +393,66 @@ export class CodexAppServerClient {
     return this.client;
   }
 
+  private async requireChatgpt(command: string, activity: string): Promise<void> {
+    const account = await this.connect(command);
+    if (account.accountType === "none") {
+      throw new Error(`Sign in to Codex before ${activity}`);
+    }
+    if (account.accountType !== "chatgpt") {
+      throw new Error(
+        `BacklogSmith requires ChatGPT-backed Codex authentication for ${activity} and will not use API-billed credentials`,
+      );
+    }
+  }
+
+  private async startTurn(options: StartTurnOptions): Promise<StartedWorkspaceTurnResult> {
+    const client = this.requireClient();
+    const threadResult = await client.request<{
+      model: string;
+      thread: { id: string };
+    }>("thread/start", {
+      model: BACKLOGSMITH_CODEX_MODEL,
+      cwd: options.cwd,
+      approvalPolicy: options.approvalPolicy,
+      sandbox: options.sandbox,
+      ephemeral: options.ephemeral,
+      serviceName: "backlogsmith",
+      developerInstructions: options.developerInstructions,
+    });
+    const turnResult = await client.request<{
+      turn: {
+        id: string;
+        status: string;
+        items?: unknown[];
+        error?: { message?: string } | null;
+      };
+    }>("turn/start", {
+      threadId: threadResult.thread.id,
+      input: [{ type: "text", text: options.prompt, text_elements: [] }],
+      ...(options.outputSchema ? { outputSchema: options.outputSchema } : {}),
+    });
+    const turn = turnResult.turn;
+    let completion: Promise<string>;
+    if (turn.status === "completed") {
+      const message = agentMessagesFromTurn(turn).at(-1);
+      completion = message
+        ? Promise.resolve(message)
+        : Promise.reject(new Error("Codex turn completed without a final response"));
+    } else if (turn.status === "failed" || turn.status === "interrupted") {
+      completion = Promise.reject(
+        new Error(turn.error?.message ?? `Codex turn ended with status ${turn.status}`),
+      );
+    } else {
+      completion = this.waitForTurn(turn.id, options.timeoutMs);
+    }
+    return {
+      threadId: threadResult.thread.id,
+      turnId: turn.id,
+      model: threadResult.model,
+      completion,
+    };
+  }
+
   private handleNotification(method: string, params: unknown): void {
     if (!isRecord(params)) {
       return;
@@ -351,7 +483,7 @@ export class CodexAppServerClient {
     const errorMessage =
       errorRecord && typeof errorRecord.message === "string"
         ? errorRecord.message
-        : `Codex planning turn ended with status ${status}`;
+        : `Codex turn ended with status ${status}`;
     const messages = [
       ...(this.turnMessages.get(turn.id) ?? []),
       ...agentMessagesFromTurn(turn),
@@ -363,7 +495,7 @@ export class CodexAppServerClient {
     });
   }
 
-  private waitForTurn(turnId: string): Promise<string> {
+  private waitForTurn(turnId: string, timeoutMs: number): Promise<string> {
     const completed = this.completedTurns.get(turnId);
     if (completed) {
       this.completedTurns.delete(turnId);
@@ -372,13 +504,13 @@ export class CodexAppServerClient {
       }
       return completed.text
         ? Promise.resolve(completed.text)
-        : Promise.reject(new Error("Codex planning turn had no final response"));
+        : Promise.reject(new Error("Codex turn had no final response"));
     }
     return new Promise<string>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.turnWaiters.delete(turnId);
-        reject(new Error("Codex planning turn timed out"));
-      }, TURN_TIMEOUT_MS);
+        reject(new Error("Codex turn timed out"));
+      }, timeoutMs);
       this.turnWaiters.set(turnId, { resolve, reject, timeout });
     });
   }
@@ -396,7 +528,7 @@ export class CodexAppServerClient {
     } else if (completion.text) {
       waiter.resolve(completion.text);
     } else {
-      waiter.reject(new Error("Codex planning turn had no final response"));
+      waiter.reject(new Error("Codex turn had no final response"));
     }
   }
 }

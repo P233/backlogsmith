@@ -1,11 +1,13 @@
 import { Electroview } from "electrobun/view";
 import type {
+  ApplicationSnapshot,
   BacklogSmithRPC,
   TaskStatus,
   ValidationSnapshot,
 } from "../shared/rpc";
 
-const listeners = new Set<(snapshot: ValidationSnapshot) => void>();
+const validationListeners = new Set<(snapshot: ValidationSnapshot) => void>();
+const applicationListeners = new Set<(snapshot: ApplicationSnapshot) => void>();
 
 const rpc = Electroview.defineRPC<BacklogSmithRPC>({
   maxRequestTime: 240_000,
@@ -13,7 +15,12 @@ const rpc = Electroview.defineRPC<BacklogSmithRPC>({
     requests: {},
     messages: {
       validationUpdated: (snapshot) => {
-        for (const listener of listeners) {
+        for (const listener of validationListeners) {
+          listener(snapshot);
+        }
+      },
+      applicationUpdated: (snapshot) => {
+        for (const listener of applicationListeners) {
           listener(snapshot);
         }
       },
@@ -35,19 +42,33 @@ export const desktopApi = {
   runValidation: (projectPath: string) =>
     requests().runValidation(projectPath.trim() ? { projectPath: projectPath.trim() } : {}),
   stopAppServer: () => requests().stopAppServer({}),
-  loadWorkspace: (projectPath: string) => requests().loadWorkspace({ projectPath }),
-  createTask: (projectPath: string, title: string, details: string) =>
-    requests().createTask({ projectPath, title, details }),
-  setTaskStatus: (projectPath: string, id: string, status: TaskStatus) =>
-    requests().setTaskStatus({ projectPath, id, status }),
-  deleteTask: (projectPath: string, id: string) =>
-    requests().deleteTask({ projectPath, id }),
-  createPlan: (projectPath: string, taskIds: string[]) =>
-    requests().createPlan({ projectPath, taskIds }),
-  subscribe(listener: (snapshot: ValidationSnapshot) => void) {
-    listeners.add(listener);
+  getApplicationState: () => requests().getApplicationState({}),
+  refreshProjects: () => requests().refreshProjects({}),
+  chooseProjectDirectory: () => requests().chooseProjectDirectory({}),
+  openProject: (path: string) => requests().openProject({ path }),
+  selectWorktree: (worktreeId: string) => requests().selectWorktree({ worktreeId }),
+  createTask: (title: string, details: string) =>
+    requests().createTask({ title, details }),
+  setTaskStatus: (id: string, status: TaskStatus) =>
+    requests().setTaskStatus({ id, status }),
+  deleteTask: (id: string) => requests().deleteTask({ id }),
+  createPlan: (taskIds: string[]) => requests().createPlan({ taskIds }),
+  startDispatch: (planId: string, itemIndexes: number[]) =>
+    requests().startDispatch({ planId, itemIndexes }),
+  cancelDispatch: (dispatchId: string) =>
+    requests().cancelDispatch({ dispatchId }),
+  openCodexTask: (dispatchId: string) =>
+    requests().openCodexTask({ dispatchId }),
+  subscribeValidation(listener: (snapshot: ValidationSnapshot) => void) {
+    validationListeners.add(listener);
     return () => {
-      listeners.delete(listener);
+      validationListeners.delete(listener);
+    };
+  },
+  subscribeApplication(listener: (snapshot: ApplicationSnapshot) => void) {
+    applicationListeners.add(listener);
+    return () => {
+      applicationListeners.delete(listener);
     };
   },
 };

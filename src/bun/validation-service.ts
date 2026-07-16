@@ -92,10 +92,6 @@ export class ValidationService {
     return this.getSnapshot();
   }
 
-  async shutdown(): Promise<void> {
-    await this.appServer.stop();
-  }
-
   private async execute(projectPath: string | null): Promise<ValidationSnapshot> {
     this.snapshot = {
       ...initialSnapshot(),

@@ -3,9 +3,14 @@ import { join } from "node:path";
 import { BrowserView, BrowserWindow, Updater, Utils } from "electrobun/bun";
 import type { BacklogSmithRPC } from "../shared/rpc";
 import { AppStore } from "./app-store";
+import { ApplicationService } from "./application-service";
 import { CodexAppServerClient } from "./codex";
+import { CodexDispatcher } from "./codex-dispatcher";
 import { CodexPlanner } from "./codex-planner";
+import { DispatchService } from "./dispatch-service";
 import { PlanningService } from "./planning-service";
+import { ProjectDiscoveryService } from "./project-discovery-service";
+import { ProjectRegistryService } from "./project-registry-service";
 import { TaskService } from "./task-service";
 import { ValidationService } from "./validation-service";
 
@@ -27,11 +32,26 @@ mkdirSync(Utils.paths.userData, { recursive: true });
 const store = new AppStore(join(Utils.paths.userData, "backlogsmith.sqlite"));
 const appServer = new CodexAppServerClient();
 const validationService = new ValidationService(store, appServer);
+const projectDiscoveryService = new ProjectDiscoveryService(appServer);
+const projectRegistryService = new ProjectRegistryService(store);
 const taskService = new TaskService(store);
 const planningService = new PlanningService(
   store,
   new CodexPlanner(appServer),
 );
+const dispatchService = new DispatchService(
+  store,
+  new CodexDispatcher(appServer),
+);
+const applicationService = new ApplicationService(
+  store,
+  projectDiscoveryService,
+  projectRegistryService,
+  taskService,
+  planningService,
+  dispatchService,
+);
+dispatchService.recoverInterrupted();
 
 const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
   maxRequestTime: 240_000,
@@ -39,12 +59,39 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
     requests: {
       getValidationStatus: () => validationService.getSnapshot(),
       runValidation: (params) => validationService.run(params),
-      stopAppServer: () => validationService.stopAppServer(),
-      loadWorkspace: (params) => taskService.load(params),
-      createTask: (params) => taskService.create(params),
-      setTaskStatus: (params) => taskService.setStatus(params),
-      deleteTask: (params) => taskService.delete(params),
-      createPlan: (params) => planningService.create(params),
+      stopAppServer: () => {
+        if (dispatchService.isActive()) {
+          throw new Error("Codex App Server cannot be stopped while a dispatch is running");
+        }
+        return validationService.stopAppServer();
+      },
+      getApplicationState: () => applicationService.getSnapshot(),
+      refreshProjects: () => applicationService.refreshProjects(),
+      chooseProjectDirectory: async () => {
+        const paths = await Utils.openFileDialog({
+          allowedFileTypes: "*",
+          allowsMultipleSelection: false,
+          canChooseDirectory: true,
+          canChooseFiles: false,
+        });
+        return { path: paths[0] || null };
+      },
+      openProject: (params) => applicationService.openProject(params),
+      selectWorktree: (params) => applicationService.selectWorktree(params),
+      createTask: (params) => applicationService.createTask(params),
+      setTaskStatus: (params) => applicationService.setTaskStatus(params),
+      deleteTask: (params) => applicationService.deleteTask(params),
+      createPlan: (params) => applicationService.createPlan(params),
+      startDispatch: (params) => applicationService.startDispatch(params),
+      cancelDispatch: (params) => applicationService.cancelDispatch(params),
+      openCodexTask: (params) => {
+        const threadId = applicationService.getCodexThreadId(params);
+        return {
+          opened: Utils.openExternal(
+            `codex://threads/${encodeURIComponent(threadId)}`,
+          ),
+        };
+      },
     },
     messages: {},
   },
@@ -65,9 +112,14 @@ const mainWindow = new BrowserWindow({
 validationService.setListener((snapshot) => {
   mainWindow.webview.rpc?.send.validationUpdated(snapshot);
 });
+applicationService.setListener((snapshot) => {
+  mainWindow.webview.rpc?.send.applicationUpdated(snapshot);
+});
+dispatchService.setListener(() => applicationService.publishCurrent());
 
 mainWindow.webview.on("dom-ready", () => {
   mainWindow.webview.rpc?.send.validationUpdated(validationService.getSnapshot());
+  mainWindow.webview.rpc?.send.applicationUpdated(applicationService.getSnapshot());
 });
 
 let isClosing = false;
@@ -76,7 +128,8 @@ mainWindow.on("close", () => {
     return;
   }
   isClosing = true;
-  void validationService.shutdown().finally(() => {
+  dispatchService.prepareForShutdown();
+  void appServer.stop().finally(() => {
     store.close();
     Utils.quit();
   });

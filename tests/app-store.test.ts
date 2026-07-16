@@ -1,6 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import type { TaskItem, ValidationSnapshot } from "../src/shared/rpc";
+import { Database } from "bun:sqlite";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AppStore } from "../src/bun/app-store";
+import type {
+  DispatchRecord,
+  ProjectRecord,
+  TaskItem,
+  ValidationSnapshot,
+} from "../src/shared/rpc";
+
+const repositoryId = "94bed121-3498-477e-bfa2-6842da2dd459";
+const worktreeId = "ee81d076-8b94-48c1-87a7-ff1b49406799";
 
 function validationSnapshot(): ValidationSnapshot {
   const check = { status: "pass" as const, title: "Check", detail: "Passed" };
@@ -15,10 +27,37 @@ function validationSnapshot(): ValidationSnapshot {
   };
 }
 
+function project(): ProjectRecord {
+  return {
+    repository: {
+      id: repositoryId,
+      name: "repo",
+      commonDirectory: "/repo/.git",
+      originUrl: null,
+      createdAt: "2026-07-15T11:00:00.000Z",
+      updatedAt: "2026-07-15T11:00:00.000Z",
+    },
+    worktrees: [
+      {
+        id: worktreeId,
+        repositoryId,
+        root: "/repo",
+        gitDirectory: "/repo/.git",
+        branch: "main",
+        head: "abc123",
+        dirty: false,
+        state: "available",
+        isMain: true,
+        lastSeenAt: "2026-07-15T11:00:00.000Z",
+      },
+    ],
+  };
+}
+
 function task(overrides: Partial<TaskItem> = {}): TaskItem {
   return {
     id: "79d4df1f-8e76-43ce-86dd-0ee1526ee935",
-    projectPath: "/repo",
+    repositoryId,
     title: "Keep the raw task",
     details: "Unordered notes",
     status: "inbox",
@@ -38,32 +77,195 @@ describe("AppStore", () => {
     store.close();
   });
 
-  test("owns task persistence and scopes mutations to a repository", () => {
+  test("owns repository-scoped tasks across worktrees", () => {
     const store = new AppStore(":memory:");
+    store.saveProject(project());
     const first = task();
-    const otherRepository = task({
-      id: "14e97740-dfd3-44ad-8a21-4f518af5b9b0",
-      projectPath: "/other",
-    });
-    store.createTask(first);
-    store.createTask(otherRepository);
+    store.createTask(first, "/repo");
 
-    expect(store.listTasks("/repo")).toEqual([first]);
+    expect(store.listTasks(repositoryId)).toEqual([first]);
     expect(
       store.setTaskStatus(
         first.id,
-        "/other",
+        "14e97740-dfd3-44ad-8a21-4f518af5b9b0",
         "done",
         "2026-07-15T13:00:00.000Z",
       ),
     ).toBeFalse();
     expect(
-      store.setTaskStatus(first.id, "/repo", "done", "2026-07-15T13:00:00.000Z"),
+      store.setTaskStatus(
+        first.id,
+        repositoryId,
+        "done",
+        "2026-07-15T13:00:00.000Z",
+      ),
     ).toBeTrue();
-    expect(store.listTasks("/repo")[0]?.status).toBe("done");
-    expect(store.deleteTask(first.id, "/repo")).toBeTrue();
-    expect(store.listTasks("/repo")).toEqual([]);
-    expect(store.listTasks("/other")).toHaveLength(1);
+    expect(store.listTasks(repositoryId)[0]?.status).toBe("done");
+    expect(store.deleteTask(first.id, repositoryId)).toBeTrue();
+    expect(store.listTasks(repositoryId)).toEqual([]);
     store.close();
+  });
+
+  test("persists worktree-scoped dispatch state and recovers unfinished runs", () => {
+    const store = new AppStore(":memory:");
+    store.saveProject(project());
+    const dispatch: DispatchRecord = {
+      id: "d4978442-f4bd-43ad-8db2-69784a84990f",
+      repositoryId,
+      worktreeId,
+      worktreePath: "/repo",
+      planId: "48f60b2f-0535-49aa-805d-171e9863be27",
+      planTitle: "Recovery plan",
+      repositoryHead: "abc123",
+      items: [],
+      threadId: "thread-1",
+      turnId: "turn-1",
+      model: "test-model",
+      status: "running",
+      finalResponse: null,
+      error: null,
+      transitions: [
+        {
+          status: "running",
+          at: "2026-07-15T15:00:00.000Z",
+          initiator: "codex",
+          detail: "Codex started the workspace turn",
+        },
+      ],
+      createdAt: "2026-07-15T15:00:00.000Z",
+      updatedAt: "2026-07-15T15:00:00.000Z",
+    };
+    store.recordDispatch(dispatch);
+    expect(store.listDispatches(worktreeId)).toEqual([dispatch]);
+    expect(store.getActiveDispatch()).toEqual(dispatch);
+    expect(
+      store.interruptActiveDispatches(
+        "2026-07-15T16:00:00.000Z",
+        "Previous session ended",
+      ),
+    ).toBe(1);
+    expect(store.listDispatches(worktreeId)[0]).toMatchObject({
+      status: "interrupted",
+      error: "Previous session ended",
+      updatedAt: "2026-07-15T16:00:00.000Z",
+    });
+    store.close();
+  });
+
+  test("adopts path-owned legacy tasks when a repository is registered", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "backlogsmith-store-"));
+    const databasePath = join(directory, "legacy.sqlite");
+    try {
+      const database = new Database(databasePath, { create: true });
+      database.exec(`
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY,
+          project_path TEXT NOT NULL,
+          title TEXT NOT NULL,
+          details TEXT NOT NULL,
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE plans (
+          id TEXT PRIMARY KEY,
+          project_path TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          context_json TEXT NOT NULL,
+          plan_json TEXT NOT NULL
+        );
+        CREATE TABLE dispatches (
+          id TEXT PRIMARY KEY,
+          project_path TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (
+            status IN ('starting', 'running', 'completed', 'failed', 'interrupted')
+          ),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          dispatch_json TEXT NOT NULL
+        );
+        INSERT INTO tasks VALUES (
+          '79d4df1f-8e76-43ce-86dd-0ee1526ee935', '/repo', 'Legacy task', '',
+          'inbox', '2026-07-15T12:00:00.000Z', '2026-07-15T12:00:00.000Z'
+        );
+      `);
+      database.query(
+        `INSERT INTO plans VALUES (?, '/repo', ?, 'thread-plan', '{}', ?)`,
+      ).run(
+        "48f60b2f-0535-49aa-805d-171e9863be27",
+        "2026-07-15T13:00:00.000Z",
+        JSON.stringify({
+          id: "48f60b2f-0535-49aa-805d-171e9863be27",
+          projectPath: "/repo",
+          repositoryHead: "abc123",
+          repositoryDirty: false,
+          title: "Legacy plan",
+          summary: "Preserve this plan",
+          sourceTasks: [],
+          contextFiles: [],
+          items: [],
+          risks: [],
+          model: "test-model",
+          createdAt: "2026-07-15T13:00:00.000Z",
+        }),
+      );
+      database.query(
+        `INSERT INTO dispatches VALUES (
+          ?, '/repo', 'completed', ?, ?, ?
+        )`,
+      ).run(
+        "d4978442-f4bd-43ad-8db2-69784a84990f",
+        "2026-07-15T14:00:00.000Z",
+        "2026-07-15T14:00:00.000Z",
+        JSON.stringify({
+          id: "d4978442-f4bd-43ad-8db2-69784a84990f",
+          projectPath: "/repo",
+          planId: "48f60b2f-0535-49aa-805d-171e9863be27",
+          planTitle: "Legacy plan",
+          repositoryHead: "abc123",
+          items: [],
+          threadId: "thread-legacy",
+          turnId: "turn-legacy",
+          model: "test-model",
+          status: "completed",
+          finalResponse: "Done",
+          error: null,
+          createdAt: "2026-07-15T14:00:00.000Z",
+          updatedAt: "2026-07-15T14:00:00.000Z",
+        }),
+      );
+      database.close();
+
+      const store = new AppStore(databasePath);
+      expect(store.listTasks(repositoryId)).toEqual([]);
+      store.saveProject(project());
+      expect(store.listTasks(repositoryId)).toEqual([
+        expect.objectContaining({
+          repositoryId,
+          title: "Legacy task",
+        }),
+      ]);
+      expect(store.listPlans(worktreeId)).toEqual([
+        expect.objectContaining({
+          repositoryId,
+          worktreeId,
+          worktreePath: "/repo",
+          title: "Legacy plan",
+        }),
+      ]);
+      expect(store.listDispatches(worktreeId)).toEqual([
+        expect.objectContaining({
+          repositoryId,
+          worktreeId,
+          worktreePath: "/repo",
+          status: "completed",
+          transitions: [],
+        }),
+      ]);
+      store.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

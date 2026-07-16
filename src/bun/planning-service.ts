@@ -1,20 +1,19 @@
 import { z } from "zod";
 import type {
   PlanRecord,
-  ProjectContext,
   TaskItem,
   WorkspaceSnapshot,
+  WorktreeContext,
 } from "../shared/rpc";
 import type { AppStore } from "./app-store";
+import type { RegisteredProject } from "./project-registry-service";
 import {
   collectRepositoryContext,
   type RepositoryContextSnapshot,
 } from "./repository-context";
-import { resolveProjectContext } from "./workspace-context";
 import { createWorkspaceSnapshot } from "./workspace-snapshot";
 
 const createPlanSchema = z.object({
-  projectPath: z.string().trim().min(1).max(4096),
   taskIds: z.array(z.string().uuid()).min(1).max(30).refine(
     (ids) => new Set(ids).size === ids.length,
     "Task selection contains duplicate IDs",
@@ -40,7 +39,7 @@ const generatedPlanSchema = z.object({
 });
 
 export interface PlanGeneratorInput {
-  project: ProjectContext;
+  project: WorktreeContext;
   tasks: TaskItem[];
   context: RepositoryContextSnapshot;
 }
@@ -56,18 +55,16 @@ export interface PlanGenerator {
 }
 
 interface PlanningServiceDependencies {
-  collectContext?: (project: ProjectContext) => Promise<RepositoryContextSnapshot>;
+  collectContext?: (project: WorktreeContext) => Promise<RepositoryContextSnapshot>;
   createId?: () => string;
   now?: () => Date;
-  resolveProject?: (projectPath: string) => Promise<ProjectContext>;
 }
 
 export class PlanningService {
   private activeRun: Promise<WorkspaceSnapshot> | null = null;
-  private readonly collectContext: (project: ProjectContext) => Promise<RepositoryContextSnapshot>;
+  private readonly collectContext: (project: WorktreeContext) => Promise<RepositoryContextSnapshot>;
   private readonly createId: () => string;
   private readonly now: () => Date;
-  private readonly resolveProject: (projectPath: string) => Promise<ProjectContext>;
 
   constructor(
     private readonly store: AppStore,
@@ -77,25 +74,27 @@ export class PlanningService {
     this.collectContext = dependencies.collectContext ?? collectRepositoryContext;
     this.createId = dependencies.createId ?? (() => crypto.randomUUID());
     this.now = dependencies.now ?? (() => new Date());
-    this.resolveProject = dependencies.resolveProject ?? resolveProjectContext;
   }
 
-  create(input: unknown): Promise<WorkspaceSnapshot> {
+  create(registered: RegisteredProject, input: unknown): Promise<WorkspaceSnapshot> {
     if (this.activeRun) {
       return Promise.reject(new Error("A planning run is already in progress"));
     }
-    this.activeRun = this.execute(input).finally(() => {
+    this.activeRun = this.execute(registered, input).finally(() => {
       this.activeRun = null;
     });
     return this.activeRun;
   }
 
-  private async execute(input: unknown): Promise<WorkspaceSnapshot> {
+  private async execute(
+    registered: RegisteredProject,
+    input: unknown,
+  ): Promise<WorkspaceSnapshot> {
     const parsed = createPlanSchema.parse(input);
-    const project = await this.resolveProject(parsed.projectPath);
+    const project = registered.selected;
     const selectedIds = new Set(parsed.taskIds);
     const tasks = this.store
-      .listTasks(project.root)
+      .listTasks(project.repositoryId)
       .filter((task) => selectedIds.has(task.id));
     if (tasks.length !== selectedIds.size) {
       throw new Error("One or more selected tasks no longer exist in this repository");
@@ -124,7 +123,9 @@ export class PlanningService {
 
     const record: PlanRecord = {
       id: this.createId(),
-      projectPath: project.root,
+      repositoryId: project.repositoryId,
+      worktreeId: project.worktreeId,
+      worktreePath: project.root,
       repositoryHead: project.head,
       repositoryDirty: project.dirty,
       title: plan.title,
@@ -137,6 +138,6 @@ export class PlanningService {
       createdAt: this.now().toISOString(),
     };
     this.store.recordPlan(record, context, generated.threadId);
-    return createWorkspaceSnapshot(this.store, project);
+    return createWorkspaceSnapshot(this.store, registered.project, project);
   }
 }

@@ -27,7 +27,7 @@ export type TaskStatus = "inbox" | "done";
 
 export interface TaskItem {
   id: string;
-  projectPath: string;
+  repositoryId: string;
   title: string;
   details: string;
   status: TaskStatus;
@@ -35,12 +35,50 @@ export interface TaskItem {
   updatedAt: string;
 }
 
-export interface ProjectContext {
+export interface WorktreeContext {
+  repositoryId: string;
+  worktreeId: string;
   root: string;
   name: string;
   branch: string;
   head: string;
   dirty: boolean;
+}
+
+export interface DiscoveredProject {
+  path: string;
+  name: string;
+  originUrl: string | null;
+  lastUsedAt: string;
+}
+
+export interface RepositoryRecord {
+  id: string;
+  name: string;
+  commonDirectory: string;
+  originUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WorktreeState = "available" | "locked" | "prunable" | "missing";
+
+export interface WorktreeRecord {
+  id: string;
+  repositoryId: string;
+  root: string;
+  gitDirectory: string;
+  branch: string;
+  head: string;
+  dirty: boolean;
+  state: WorktreeState;
+  isMain: boolean;
+  lastSeenAt: string;
+}
+
+export interface ProjectRecord {
+  repository: RepositoryRecord;
+  worktrees: WorktreeRecord[];
 }
 
 export interface PlanSourceTask {
@@ -59,7 +97,9 @@ export interface PlanItem {
 
 export interface PlanRecord {
   id: string;
-  projectPath: string;
+  repositoryId: string;
+  worktreeId: string;
+  worktreePath: string;
   repositoryHead: string;
   repositoryDirty: boolean;
   title: string;
@@ -72,10 +112,65 @@ export interface PlanRecord {
   createdAt: string;
 }
 
+export type DispatchStatus =
+  | "starting"
+  | "running"
+  | "cancelling"
+  | "cancelled"
+  | "completed"
+  | "failed"
+  | "interrupted";
+
+export interface DispatchItem {
+  planItemIndex: number;
+  title: string;
+  prompt: string;
+  acceptanceCriteria: string[];
+}
+
+export interface DispatchTransition {
+  status: DispatchStatus;
+  at: string;
+  initiator: "user" | "codex" | "backlogsmith" | "recovery";
+  detail: string | null;
+}
+
+export interface DispatchRecord {
+  id: string;
+  repositoryId: string;
+  worktreeId: string;
+  worktreePath: string;
+  planId: string;
+  planTitle: string;
+  repositoryHead: string;
+  items: DispatchItem[];
+  threadId: string | null;
+  turnId: string | null;
+  model: string | null;
+  status: DispatchStatus;
+  finalResponse: string | null;
+  error: string | null;
+  transitions: DispatchTransition[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WorkspaceSnapshot {
-  project: ProjectContext;
+  repository: RepositoryRecord;
+  worktrees: WorktreeRecord[];
+  project: WorktreeContext;
   tasks: TaskItem[];
   plans: PlanRecord[];
+  dispatches: DispatchRecord[];
+}
+
+export interface ApplicationSnapshot {
+  discoveredProjects: DiscoveredProject[];
+  projects: ProjectRecord[];
+  selectedRepositoryId: string | null;
+  selectedWorktreeId: string | null;
+  workspace: WorkspaceSnapshot | null;
+  activeDispatch: DispatchRecord | null;
 }
 
 export type BacklogSmithRPC = {
@@ -93,25 +188,53 @@ export type BacklogSmithRPC = {
         params: Record<string, never>;
         response: ValidationSnapshot;
       };
-      loadWorkspace: {
-        params: { projectPath: string };
-        response: WorkspaceSnapshot;
+      getApplicationState: {
+        params: Record<string, never>;
+        response: ApplicationSnapshot;
+      };
+      refreshProjects: {
+        params: Record<string, never>;
+        response: ApplicationSnapshot;
+      };
+      chooseProjectDirectory: {
+        params: Record<string, never>;
+        response: { path: string | null };
+      };
+      openProject: {
+        params: { path: string };
+        response: ApplicationSnapshot;
+      };
+      selectWorktree: {
+        params: { worktreeId: string };
+        response: ApplicationSnapshot;
       };
       createTask: {
-        params: { projectPath: string; title: string; details?: string };
-        response: WorkspaceSnapshot;
+        params: { title: string; details?: string };
+        response: ApplicationSnapshot;
       };
       setTaskStatus: {
-        params: { projectPath: string; id: string; status: TaskStatus };
-        response: WorkspaceSnapshot;
+        params: { id: string; status: TaskStatus };
+        response: ApplicationSnapshot;
       };
       deleteTask: {
-        params: { projectPath: string; id: string };
-        response: WorkspaceSnapshot;
+        params: { id: string };
+        response: ApplicationSnapshot;
       };
       createPlan: {
-        params: { projectPath: string; taskIds: string[] };
-        response: WorkspaceSnapshot;
+        params: { taskIds: string[] };
+        response: ApplicationSnapshot;
+      };
+      startDispatch: {
+        params: { planId: string; itemIndexes: number[] };
+        response: ApplicationSnapshot;
+      };
+      cancelDispatch: {
+        params: { dispatchId: string };
+        response: ApplicationSnapshot;
+      };
+      openCodexTask: {
+        params: { dispatchId: string };
+        response: { opened: boolean };
       };
     };
     messages: Record<string, never>;
@@ -120,6 +243,7 @@ export type BacklogSmithRPC = {
     requests: Record<string, never>;
     messages: {
       validationUpdated: ValidationSnapshot;
+      applicationUpdated: ApplicationSnapshot;
     };
   }>;
 };

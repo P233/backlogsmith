@@ -3,9 +3,11 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectRepositoryContext } from "../src/bun/repository-context";
-import type { ProjectContext } from "../src/shared/rpc";
+import type { WorktreeContext } from "../src/shared/rpc";
 
-const project: ProjectContext = {
+const project: WorktreeContext = {
+  repositoryId: "94bed121-3498-477e-bfa2-6842da2dd459",
+  worktreeId: "ee81d076-8b94-48c1-87a7-ff1b49406799",
   root: "/repo",
   name: "repo",
   branch: "main",

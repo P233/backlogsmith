@@ -1,6 +1,6 @@
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ProjectContext } from "../shared/rpc";
+import type { WorktreeContext } from "../shared/rpc";
 
 const CONTEXT_FILES = [
   "AGENTS.md",
@@ -28,7 +28,12 @@ export interface RepositoryContextFile {
 }
 
 export interface RepositoryContextSnapshot {
-  project: Omit<ProjectContext, "root">;
+  project: {
+    name: string;
+    branch: string;
+    head: string;
+    dirty: boolean;
+  };
   topLevelEntries: string[];
   workingTreeChanges: string[];
   recentCommits: string[];
@@ -83,7 +88,7 @@ function lines(value: string, maximum: number): string[] {
 }
 
 export async function collectRepositoryContext(
-  project: ProjectContext,
+  project: WorktreeContext,
   dependencies: RepositoryContextDependencies = {},
 ): Promise<RepositoryContextSnapshot> {
   const readFile = dependencies.readFile ?? defaultReadFile;

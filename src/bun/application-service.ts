@@ -1,0 +1,131 @@
+import { z } from "zod";
+import type { ApplicationSnapshot } from "../shared/rpc";
+import type { AppStore } from "./app-store";
+import type { DispatchService } from "./dispatch-service";
+import type { PlanningService } from "./planning-service";
+import type { ProjectDiscoveryService } from "./project-discovery-service";
+import type {
+  ProjectRegistryService,
+  RegisteredProject,
+} from "./project-registry-service";
+import type { TaskService } from "./task-service";
+
+const pathSchema = z.string().trim().min(1).max(4096);
+const worktreeIdSchema = z.string().uuid();
+const dispatchIdSchema = z.string().uuid();
+
+export class ApplicationService {
+  private discoveredProjects: ApplicationSnapshot["discoveredProjects"] = [];
+  private listener: ((snapshot: ApplicationSnapshot) => void) | null = null;
+  private selectedWorktreeId: string | null = null;
+
+  constructor(
+    private readonly store: AppStore,
+    private readonly discovery: ProjectDiscoveryService,
+    private readonly registry: ProjectRegistryService,
+    private readonly tasks: TaskService,
+    private readonly planning: PlanningService,
+    private readonly dispatch: DispatchService,
+  ) {}
+
+  setListener(listener: (snapshot: ApplicationSnapshot) => void): void {
+    this.listener = listener;
+  }
+
+  getSnapshot(): ApplicationSnapshot {
+    const registered = this.selectedWorktreeId
+      ? this.registry.read(this.selectedWorktreeId)
+      : null;
+    if (!registered) {
+      this.selectedWorktreeId = null;
+    }
+    return {
+      discoveredProjects: this.discoveredProjects,
+      projects: this.registry.list(),
+      selectedRepositoryId: registered?.project.repository.id ?? null,
+      selectedWorktreeId: registered?.selected.worktreeId ?? null,
+      workspace: registered ? this.tasks.load(registered) : null,
+      activeDispatch: this.store.getActiveDispatch(),
+    };
+  }
+
+  async refreshProjects(): Promise<ApplicationSnapshot> {
+    this.discoveredProjects = await this.discovery.discover();
+    return this.getSnapshot();
+  }
+
+  async openProject(input: unknown): Promise<ApplicationSnapshot> {
+    const registered = await this.registry.register(
+      pathSchema.parse((input as { path?: unknown })?.path),
+    );
+    this.select(registered);
+    return this.getSnapshot();
+  }
+
+  async selectWorktree(input: unknown): Promise<ApplicationSnapshot> {
+    const worktreeId = worktreeIdSchema.parse(
+      (input as { worktreeId?: unknown })?.worktreeId,
+    );
+    const registered = await this.registry.resolve(worktreeId);
+    this.select(registered);
+    return this.getSnapshot();
+  }
+
+  async createTask(input: unknown): Promise<ApplicationSnapshot> {
+    this.tasks.create(await this.requireSelection(), input);
+    return this.getSnapshot();
+  }
+
+  async setTaskStatus(input: unknown): Promise<ApplicationSnapshot> {
+    this.tasks.setStatus(await this.requireSelection(), input);
+    return this.getSnapshot();
+  }
+
+  async deleteTask(input: unknown): Promise<ApplicationSnapshot> {
+    this.tasks.delete(await this.requireSelection(), input);
+    return this.getSnapshot();
+  }
+
+  async createPlan(input: unknown): Promise<ApplicationSnapshot> {
+    await this.planning.create(await this.requireSelection(), input);
+    return this.getSnapshot();
+  }
+
+  async startDispatch(input: unknown): Promise<ApplicationSnapshot> {
+    await this.dispatch.start(await this.requireSelection(), input);
+    return this.getSnapshot();
+  }
+
+  async cancelDispatch(input: unknown): Promise<ApplicationSnapshot> {
+    await this.dispatch.cancel(input);
+    return this.getSnapshot();
+  }
+
+  getCodexThreadId(input: unknown): string {
+    const dispatchId = dispatchIdSchema.parse(
+      (input as { dispatchId?: unknown })?.dispatchId,
+    );
+    const dispatch = this.store.getDispatch(dispatchId);
+    if (!dispatch?.threadId) {
+      throw new Error("This dispatch does not have a Codex task yet");
+    }
+    return dispatch.threadId;
+  }
+
+  publishCurrent(): void {
+    this.listener?.(this.getSnapshot());
+  }
+
+  private select(registered: RegisteredProject): void {
+    this.selectedWorktreeId = registered.selected.worktreeId;
+  }
+
+  private async requireSelection(): Promise<RegisteredProject> {
+    if (!this.selectedWorktreeId) {
+      throw new Error("Choose a project and worktree first");
+    }
+    const registered = await this.registry.resolve(this.selectedWorktreeId);
+    this.select(registered);
+    return registered;
+  }
+}

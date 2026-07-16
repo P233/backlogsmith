@@ -5,12 +5,17 @@ import {
   type PlanGenerator,
   type PlanGeneratorResult,
 } from "../src/bun/planning-service";
-import type { ProjectContext, TaskItem } from "../src/shared/rpc";
+import type { WorktreeContext, TaskItem } from "../src/shared/rpc";
+import type { RegisteredProject } from "../src/bun/project-registry-service";
 
 const firstId = "79d4df1f-8e76-43ce-86dd-0ee1526ee935";
 const secondId = "14e97740-dfd3-44ad-8a21-4f518af5b9b0";
 const planId = "48f60b2f-0535-49aa-805d-171e9863be27";
-const project: ProjectContext = {
+const repositoryId = "94bed121-3498-477e-bfa2-6842da2dd459";
+const worktreeId = "ee81d076-8b94-48c1-87a7-ff1b49406799";
+const project: WorktreeContext = {
+  repositoryId,
+  worktreeId,
   root: "/repo",
   name: "repo",
   branch: "main",
@@ -21,7 +26,7 @@ const project: ProjectContext = {
 function task(id: string, title: string): TaskItem {
   return {
     id,
-    projectPath: "/repo",
+    repositoryId,
     title,
     details: `${title} details`,
     status: "inbox",
@@ -30,14 +35,40 @@ function task(id: string, title: string): TaskItem {
   };
 }
 
+const registered: RegisteredProject = {
+  project: {
+    repository: {
+      id: repositoryId,
+      name: "repo",
+      commonDirectory: "/repo/.git",
+      originUrl: null,
+      createdAt: "2026-07-15T11:00:00.000Z",
+      updatedAt: "2026-07-15T11:00:00.000Z",
+    },
+    worktrees: [{
+      id: worktreeId,
+      repositoryId,
+      root: "/repo",
+      gitDirectory: "/repo/.git",
+      branch: "main",
+      head: "abc123",
+      dirty: false,
+      state: "available",
+      isMain: true,
+      lastSeenAt: "2026-07-15T11:00:00.000Z",
+    }],
+  },
+  selected: project,
+};
+
 function createService(generator: PlanGenerator) {
   const store = new AppStore(":memory:");
-  store.createTask(task(firstId, "Improve imports"));
-  store.createTask(task(secondId, "Add recovery tests"));
+  store.saveProject(registered.project);
+  store.createTask(task(firstId, "Improve imports"), "/repo");
+  store.createTask(task(secondId, "Add recovery tests"), "/repo");
   const service = new PlanningService(store, generator, {
     createId: () => planId,
     now: () => new Date("2026-07-15T14:00:00.000Z"),
-    resolveProject: async () => project,
     collectContext: async () => ({
       project: { name: "repo", branch: "main", head: "abc123", dirty: false },
       topLevelEntries: ["src", "tests"],
@@ -73,8 +104,7 @@ describe("PlanningService", () => {
       }),
     };
     const { service, store } = createService(generator);
-    const snapshot = await service.create({
-      projectPath: "/repo",
+    const snapshot = await service.create(registered, {
       taskIds: [firstId, secondId],
     });
 
@@ -87,7 +117,7 @@ describe("PlanningService", () => {
       model: "test-model",
     });
     expect(snapshot.tasks).toHaveLength(2);
-    expect(store.listPlans("/repo")).toEqual(snapshot.plans);
+    expect(store.listPlans(worktreeId)).toEqual(snapshot.plans);
     store.close();
   });
 
@@ -114,9 +144,9 @@ describe("PlanningService", () => {
     };
     const { service, store } = createService(generator);
     await expect(
-      service.create({ projectPath: "/repo", taskIds: [firstId, secondId] }),
+      service.create(registered, { taskIds: [firstId, secondId] }),
     ).rejects.toThrow("source task IDs do not match");
-    expect(store.listPlans("/repo")).toEqual([]);
+    expect(store.listPlans(worktreeId)).toEqual([]);
     store.close();
   });
 
@@ -136,11 +166,11 @@ describe("PlanningService", () => {
       },
     };
     const { service, store } = createService(generator);
-    const firstRun = service.create({ projectPath: "/repo", taskIds: [firstId] });
+    const firstRun = service.create(registered, { taskIds: [firstId] });
     await generationStarted;
 
     await expect(
-      service.create({ projectPath: "/repo", taskIds: [secondId] }),
+      service.create(registered, { taskIds: [secondId] }),
     ).rejects.toThrow("already in progress");
 
     finishGeneration({
