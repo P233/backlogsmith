@@ -5,11 +5,12 @@ import {
   type PlanGenerator,
   type PlanGeneratorResult,
 } from "../src/bun/planning-service";
-import type { WorktreeContext, TaskItem } from "../src/shared/rpc";
 import type { RegisteredProject } from "../src/bun/project-registry-service";
+import type { TaskItem, WorktreeContext } from "../src/shared/rpc";
 
 const firstId = "79d4df1f-8e76-43ce-86dd-0ee1526ee935";
 const secondId = "14e97740-dfd3-44ad-8a21-4f518af5b9b0";
+const thirdId = "853d7f3f-b26f-4336-a240-bfeb5cf46d25";
 const planId = "48f60b2f-0535-49aa-805d-171e9863be27";
 const repositoryId = "94bed121-3498-477e-bfa2-6842da2dd459";
 const worktreeId = "ee81d076-8b94-48c1-87a7-ff1b49406799";
@@ -23,15 +24,14 @@ const project: WorktreeContext = {
   dirty: false,
 };
 
-function task(id: string, title: string): TaskItem {
+function task(id: string, content: string, updatedAt = "2026-07-15T12:00:00.000Z"): TaskItem {
   return {
     id,
     repositoryId,
-    title,
-    details: `${title} details`,
+    content,
     status: "inbox",
-    createdAt: "2026-07-15T12:00:00.000Z",
-    updatedAt: "2026-07-15T12:00:00.000Z",
+    createdAt: updatedAt,
+    updatedAt,
   };
 }
 
@@ -61,13 +61,39 @@ const registered: RegisteredProject = {
   selected: project,
 };
 
+function packageOutput(sourceTaskIds: string[]) {
+  return {
+    title: "Import recovery plan",
+    summary: "Split the raw requirements into commit-sized work.",
+    packages: [{
+      id: "import-recovery",
+      title: "Make imports recoverable",
+      summary: "Implement recovery and its focused regression coverage together.",
+      commitMessage: "feat: make imports recoverable",
+      executionMode: "parallel",
+      dependsOn: [],
+      sourceTaskIds,
+      likelyFiles: ["src/imports.ts"],
+      tasks: [{
+        title: "Implement and verify recovery",
+        description: "Unify implementation and regression coverage.",
+        prompt: "Inspect the import flow and implement recovery with tests.",
+        acceptanceCriteria: ["Failed imports can be retried", "Tests cover recovery"],
+        sourceTaskIds,
+      }],
+    }],
+    risks: ["Existing retry behavior may be implicit"],
+  };
+}
+
 function createService(generator: PlanGenerator) {
   const store = new AppStore(":memory:");
   store.saveProject(registered.project);
-  store.createTask(task(firstId, "Improve imports"), "/repo");
+  store.createTask(task(firstId, "Improve imports and expose retry status"), "/repo");
   store.createTask(task(secondId, "Add recovery tests"), "/repo");
   const service = new PlanningService(store, generator, {
     createId: () => planId,
+    debounceMs: 0,
     now: () => new Date("2026-07-15T14:00:00.000Z"),
     collectContext: async () => ({
       project: { name: "repo", branch: "main", head: "abc123", dirty: false },
@@ -81,117 +107,114 @@ function createService(generator: PlanGenerator) {
   return { service, store };
 }
 
+async function waitForPlanning(
+  service: PlanningService,
+  store: AppStore,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Planning did not finish")), 2_000);
+    service.setListener(() => {
+      const state = service.getState(worktreeId);
+      if (state.status === "failed") {
+        clearTimeout(timeout);
+        reject(new Error(state.error ?? "Planning failed"));
+      } else if (state.status === "idle" && store.listPlans(worktreeId).length > 0) {
+        clearTimeout(timeout);
+        resolve();
+      }
+    });
+    service.request(registered);
+  });
+}
+
 describe("PlanningService", () => {
-  test("persists an immutable plan covering every selected task", async () => {
+  test("automatically recompiles the complete Inbox into work packages", async () => {
+    let receivedTaskIds: string[] = [];
     const generator: PlanGenerator = {
-      generate: async () => ({
-        threadId: "thread-1",
-        model: "test-model",
-        output: {
-          title: "Import recovery plan",
-          summary: "Implement recovery before expanding coverage.",
-          items: [
-            {
-              title: "Make imports recoverable",
-              description: "Unify implementation and regression coverage.",
-              prompt: "Inspect the import flow and implement recovery with tests.",
-              acceptanceCriteria: ["Failed imports can be retried", "Tests cover recovery"],
-              sourceTaskIds: [firstId, secondId],
-            },
-          ],
-          risks: ["Existing retry behavior may be implicit"],
-        },
-      }),
+      generate: async (input) => {
+        receivedTaskIds = input.tasks.map((item) => item.id);
+        return {
+          threadId: "thread-1",
+          model: "test-model",
+          output: packageOutput([firstId, secondId]),
+        };
+      },
     };
     const { service, store } = createService(generator);
-    const snapshot = await service.create(registered, {
-      taskIds: [firstId, secondId],
-    });
+    await waitForPlanning(service, store);
 
-    expect(snapshot.plans).toHaveLength(1);
-    expect(snapshot.plans[0]).toMatchObject({
+    const [plan] = store.listPlans(worktreeId);
+    expect(new Set(receivedTaskIds)).toEqual(new Set([firstId, secondId]));
+    expect(plan).toMatchObject({
       id: planId,
       repositoryHead: "abc123",
       title: "Import recovery plan",
       contextFiles: ["README.md"],
       model: "test-model",
+      packages: [{ id: "import-recovery", sourceTaskIds: [firstId, secondId] }],
     });
-    expect(snapshot.tasks).toHaveLength(2);
-    expect(store.listPlans(worktreeId)).toEqual(snapshot.plans);
+    expect(service.getState(worktreeId).status).toBe("idle");
     store.close();
   });
 
-  test("rejects a model result that drops selected task IDs", async () => {
+  test("rejects a model result that drops an Inbox source ID", async () => {
     const generator: PlanGenerator = {
       generate: async () => ({
         threadId: "thread-1",
         model: "test-model",
-        output: {
-          title: "Incomplete plan",
-          summary: "Missing one task.",
-          items: [
-            {
-              title: "Only one task",
-              description: "Incomplete.",
-              prompt: "Do one task.",
-              acceptanceCriteria: ["One task done"],
-              sourceTaskIds: [firstId],
-            },
-          ],
-          risks: [],
-        },
+        output: packageOutput([firstId]),
       }),
     };
     const { service, store } = createService(generator);
-    await expect(
-      service.create(registered, { taskIds: [firstId, secondId] }),
-    ).rejects.toThrow("source task IDs do not match");
+    await expect(waitForPlanning(service, store)).rejects.toThrow(
+      "source input IDs do not match the Inbox",
+    );
     expect(store.listPlans(worktreeId)).toEqual([]);
     store.close();
   });
 
-  test("rejects a concurrent request instead of returning another selection's plan", async () => {
-    let finishGeneration!: (value: PlanGeneratorResult) => void;
-    let markGenerationStarted!: () => void;
+  test("discards an obsolete result and reruns after a new input arrives", async () => {
+    let finishFirst!: (value: PlanGeneratorResult) => void;
+    let started!: () => void;
     const generationStarted = new Promise<void>((resolve) => {
-      markGenerationStarted = resolve;
+      started = resolve;
     });
-    const generation = new Promise<PlanGeneratorResult>((resolve) => {
-      finishGeneration = resolve;
+    const firstGeneration = new Promise<PlanGeneratorResult>((resolve) => {
+      finishFirst = resolve;
     });
+    let calls = 0;
     const generator: PlanGenerator = {
-      generate: () => {
-        markGenerationStarted();
-        return generation;
+      generate: async (input) => {
+        calls += 1;
+        if (calls === 1) {
+          started();
+          return await firstGeneration;
+        }
+        return {
+          threadId: "thread-2",
+          model: "test-model",
+          output: packageOutput(input.tasks.map((item) => item.id)),
+        };
       },
     };
     const { service, store } = createService(generator);
-    const firstRun = service.create(registered, { taskIds: [firstId] });
+    const completed = waitForPlanning(service, store);
     await generationStarted;
-
-    await expect(
-      service.create(registered, { taskIds: [secondId] }),
-    ).rejects.toThrow("already in progress");
-
-    finishGeneration({
+    store.createTask(
+      task(thirdId, "Also add import telemetry", "2026-07-15T13:00:00.000Z"),
+      "/repo",
+    );
+    service.request(registered);
+    finishFirst({
       threadId: "thread-1",
       model: "test-model",
-      output: {
-        title: "First plan",
-        summary: "Plan the first task only.",
-        items: [{
-          title: "First task",
-          description: "Implement the first task.",
-          prompt: "Implement the first task with tests.",
-          acceptanceCriteria: ["The first task is complete"],
-          sourceTaskIds: [firstId],
-        }],
-        risks: [],
-      },
+      output: packageOutput([firstId, secondId]),
     });
-    await expect(firstRun).resolves.toMatchObject({
-      plans: [{ title: "First plan" }],
-    });
+    await completed;
+
+    expect(calls).toBe(2);
+    expect(store.listPlans(worktreeId)).toHaveLength(1);
+    expect(store.listPlans(worktreeId)[0]?.sourceTasks).toHaveLength(3);
     store.close();
   });
 });

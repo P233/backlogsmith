@@ -13,16 +13,15 @@ if (!projectPath) {
 const store = new AppStore(":memory:");
 const client = new CodexAppServerClient();
 const planner = new CodexPlanner(client);
-const service = new PlanningService(store, planner);
+const service = new PlanningService(store, planner, { debounceMs: 0 });
 const registered = await new ProjectRegistryService(store).register(projectPath);
 const now = new Date().toISOString();
 const tasks: TaskItem[] = [
   {
     id: crypto.randomUUID(),
     repositoryId: registered.project.repository.id,
-    title: "Expose saved plan history in the desktop interface",
-    details:
-      "Let the user inspect older immutable plans without changing or deleting the raw Inbox tasks.",
+    content:
+      "Expose saved plan history in the desktop interface. Let the user inspect older immutable plans without changing or deleting the raw Inbox inputs.",
     status: "inbox",
     createdAt: now,
     updatedAt: now,
@@ -30,9 +29,8 @@ const tasks: TaskItem[] = [
   {
     id: crypto.randomUUID(),
     repositoryId: registered.project.repository.id,
-    title: "Add explicit user-controlled Codex dispatch",
-    details:
-      "Let the user choose generated plan items and send their prompts to Codex only after confirmation.",
+    content:
+      "Add explicit user-controlled Codex dispatch. Let the user choose generated work packages and send them to new worktrees only after confirmation.",
     status: "inbox",
     createdAt: now,
     updatedAt: now,
@@ -44,23 +42,32 @@ for (const task of tasks) {
 }
 
 try {
-  const snapshot = await service.create(registered, {
-    taskIds: tasks.map((task) => task.id),
+  const plan = await new Promise<ReturnType<AppStore["listPlans"]>[number]>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Planning timed out")), 5 * 60_000);
+    service.setListener(() => {
+      const state = service.getState(registered.selected.worktreeId);
+      const latest = store.listPlans(registered.selected.worktreeId)[0];
+      if (state.status === "failed") {
+        clearTimeout(timeout);
+        reject(new Error(state.error ?? "Planning failed"));
+      } else if (state.status === "idle" && latest) {
+        clearTimeout(timeout);
+        resolve(latest);
+      }
+    });
+    service.request(registered);
   });
-  const plan = snapshot.plans[0];
-  if (!plan) {
-    throw new Error("Planning completed without a persisted plan");
-  }
   console.log(JSON.stringify({
-    repository: snapshot.project.name,
+    repository: registered.selected.name,
     head: plan.repositoryHead,
     dirty: plan.repositoryDirty,
     model: plan.model,
     title: plan.title,
-    items: plan.items.map((item) => ({
+    packages: plan.packages.map((item) => ({
       title: item.title,
-      sourceTaskCount: item.sourceTaskIds.length,
-      acceptanceCriteriaCount: item.acceptanceCriteria.length,
+      sourceInputCount: item.sourceTaskIds.length,
+      plannedTaskCount: item.tasks.length,
+      executionMode: item.executionMode,
     })),
     contextFiles: plan.contextFiles,
   }, null, 2));

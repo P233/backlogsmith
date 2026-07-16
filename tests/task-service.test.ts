@@ -59,6 +59,7 @@ describe("TaskService", () => {
       worktrees: registered.project.worktrees,
       project: registered.selected,
       tasks: [],
+      currentPlan: null,
       plans: [],
       dispatches: [],
     });
@@ -68,15 +69,13 @@ describe("TaskService", () => {
   test("creates, completes and deletes a repository-owned raw task", () => {
     const { service, store } = serviceFor();
     const created = service.create(registered, {
-      title: "  Make imports recoverable  ",
-      details: "  Keep the original context  ",
+      content: "  Make imports recoverable.\n\nKeep the original context.  ",
     });
     expect(created.tasks).toEqual([
       {
         id: "79d4df1f-8e76-43ce-86dd-0ee1526ee935",
         repositoryId,
-        title: "Make imports recoverable",
-        details: "Keep the original context",
+        content: "Make imports recoverable.\n\nKeep the original context.",
         status: "inbox",
         createdAt: "2026-07-15T12:00:00.000Z",
         updatedAt: "2026-07-15T12:00:00.000Z",

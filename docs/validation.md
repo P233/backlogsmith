@@ -12,18 +12,19 @@ Host: macOS arm64
 | Repository probe | Pass | Branch, HEAD, root, and dirty state read from the local Electrobun repository without scanning source files |
 | Project discovery | Pass | App Server `thread/list` pagination provides recent project candidates; unreadable, missing, non-Git, and duplicate roots are excluded, with a native directory chooser fallback |
 | Repository/worktree identity | Pass | Temporary Git tests prove one common-directory repository identity, stable main/linked worktree IDs, dirty state, missing-state retention, and canonical roots |
-| Ownership migration | Pass | SQLite v5/v6 fixtures preserve legacy path-owned tasks, plans, and dispatches while assigning repository/worktree IDs and cancellation-capable status constraints |
+| Ownership migration | Pass | SQLite v7 fixtures combine legacy title/notes into one raw content block and deliberately reset incompatible pre-package plans and dispatches during development |
 | JSONL transport | Pass | Partial lines, multiple messages, malformed input, size limits, timeout/error context, and a fake App Server handshake are covered |
 | Codex App Server | Pass | Codex CLI 0.144.2 completed `initialize`, `initialized`, `account/read`, and `account/rateLimits/read` over stdio |
 | Existing subscription | Pass | App Server reported ChatGPT-backed authentication with a Plus plan; no API key was supplied |
 | Planning contract | Pass | Fake App Server coverage proves structured output, notification ordering, read-only sandboxing, no approvals, ephemeral threads, subscription-only authentication, exact task coverage, and immutable plan persistence |
 | Repository context budget | Pass | Tests prove that planning reads only bounded Git metadata, the root tree, and allowlisted root configuration or architecture files |
-| Real subscription planning | Pass | A ChatGPT-backed Codex turn organized two temporary tasks against the bounded BacklogSmith context using `gpt-5.6-sol`; the repository was not modified |
-| Dispatch authorization | Pass | Tests prove explicit item selection reaches a serialized workspace-write turn only when the stored bounded context still matches the repository; API-billed authentication is rejected |
+| Real subscription planning | Pass | `gpt-5.3-codex-spark` recompiled two raw Inbox inputs against the current bounded repository context into three dependency-aware packages: two parallel and one sequential |
+| Dispatch authorization | Pass | Tests prove explicit package selection reaches a serialized workspace-write turn only when the stored bounded context still matches the repository; API-billed authentication is rejected |
 | Dispatch lifecycle | Pass | SQLite and service tests cover starting, running, completed, failed, interrupted, concurrent-request rejection, startup recovery, and background workspace updates |
 | Dispatch cancellation and handoff | Pass | Fake App Server coverage proves `turn/interrupt`; service tests prove cancelling/cancelled races, failed-interrupt recovery to running, lifecycle initiators, Codex deep-link handoff, and copied task identity |
-| Application synchronization | Pass | One Bun-owned application snapshot contains discovery candidates, persisted projects, selected repository/worktree, shared tasks, scoped plans/dispatches, and the global active dispatch |
-| Real subscription dispatch | Pass | In a disposable Git repository, `gpt-5.6-sol` modified only the approved file, returned a final response, reached `completed`, and created no commit |
+| Application synchronization | Pass | One Bun-owned application snapshot contains discovery candidates, planning state, persisted projects, selected repository/worktree, the current Inbox-bound plan, and all active dispatches |
+| Managed worktree and merge | Pass | Temporary Git tests create two parallel package worktrees from one base, let BacklogSmith finalize one commit per package, merge both after the base advances, and leave the base worktree clean |
+| Real subscription dispatch | Pass | `gpt-5.3-codex-spark` edited and validated a disposable managed worktree without committing; BacklogSmith then created the single package commit and explicit merge commit, with clean package and base worktrees |
 | Electrobun web build | Pass | Vite production assets built successfully |
 | Electrobun macOS package | Pass | Electrobun 1.18.1 produced an unsigned canary DMG and update metadata with system WebView/CEF disabled |
 | Packaged desktop launch | Pass | macOS Launch Services started the packaged launcher and Bun main process, which remained alive until the validation run closed it |

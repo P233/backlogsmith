@@ -5,6 +5,7 @@ import { AppStore } from "../src/bun/app-store";
 import { CodexAppServerClient } from "../src/bun/codex";
 import { CodexDispatcher } from "../src/bun/codex-dispatcher";
 import { DispatchService } from "../src/bun/dispatch-service";
+import { ManagedWorktreeService } from "../src/bun/managed-worktree-service";
 import { ProjectRegistryService } from "../src/bun/project-registry-service";
 import { collectRepositoryContext } from "../src/bun/repository-context";
 import type { DispatchRecord, PlanRecord } from "../src/shared/rpc";
@@ -27,30 +28,23 @@ async function run(command: string[]): Promise<string> {
   return stdout.trim();
 }
 
-const repositoryPath = await mkdtemp(join(tmpdir(), "backlogsmith-dispatch-"));
+const repositoryPath = await mkdtemp(join(tmpdir(), "backlogsmith-dispatch-base-"));
+const managedRoot = await mkdtemp(join(tmpdir(), "backlogsmith-dispatch-worktrees-"));
 const validationFile = join(repositoryPath, "validation.txt");
 const store = new AppStore(":memory:");
 const client = new CodexAppServerClient();
-const service = new DispatchService(store, new CodexDispatcher(client));
+let managedPath: string | null = null;
 
 try {
   await run(["git", "init", "--initial-branch=main", repositoryPath]);
+  await run(["git", "-C", repositoryPath, "config", "user.name", "BacklogSmith Validation"]);
+  await run(["git", "-C", repositoryPath, "config", "user.email", "validation@backlogsmith.local"]);
   await writeFile(validationFile, "before\n", "utf8");
   await run(["git", "-C", repositoryPath, "add", "validation.txt"]);
-  await run([
-    "git",
-    "-C",
-    repositoryPath,
-    "-c",
-    "user.name=BacklogSmith Validation",
-    "-c",
-    "user.email=validation@backlogsmith.local",
-    "commit",
-    "-m",
-    "Add dispatch validation fixture",
-  ]);
+  await run(["git", "-C", repositoryPath, "commit", "-m", "Add dispatch validation fixture"]);
 
-  const registered = await new ProjectRegistryService(store).register(repositoryPath);
+  const registry = new ProjectRegistryService(store);
+  const registered = await registry.register(repositoryPath);
   const project = registered.selected;
   const context = await collectRepositoryContext(project);
   const sourceTaskId = crypto.randomUUID();
@@ -62,31 +56,53 @@ try {
     repositoryHead: project.head,
     repositoryDirty: project.dirty,
     title: "Disposable dispatch validation",
-    summary: "Prove that an approved Codex dispatch edits only the temporary worktree.",
+    summary: "Prove that an approved package is committed in an isolated worktree.",
     sourceTasks: [{
       id: sourceTaskId,
-      title: "Update the validation marker",
-      details: "Replace the marker in validation.txt without creating a commit.",
+      content: "Replace the validation marker and commit it in an isolated worktree.",
+      updatedAt: new Date().toISOString(),
     }],
     contextFiles: [],
-    items: [{
+    packages: [{
+      id: "update-validation-marker",
       title: "Update the validation marker",
-      description: "Change the single validation marker from before to after.",
-      prompt:
-        "Edit only validation.txt. Replace its entire contents with exactly `after` followed by one newline. Do not create any other files and do not commit.",
-      acceptanceCriteria: [
-        "validation.txt contains exactly `after` followed by one newline",
-        "No files other than validation.txt are modified",
-        "The repository has no new commit",
-      ],
+      summary: "Change the marker and verify the exact file set.",
+      commitMessage: "test: update validation marker",
+      executionMode: "parallel",
+      dependsOn: [],
       sourceTaskIds: [sourceTaskId],
+      likelyFiles: ["validation.txt"],
+      tasks: [{
+        title: "Update the validation marker",
+        description: "Change the single marker from before to after.",
+        prompt:
+          "Edit only validation.txt. Replace its entire contents with exactly `after` followed by one newline. Do not create any other files or commit the change.",
+        acceptanceCriteria: [
+          "validation.txt contains exactly `after` followed by one newline",
+          "No files other than validation.txt are changed",
+        ],
+        sourceTaskIds: [sourceTaskId],
+      }],
     }],
     risks: [],
     model: "validation-plan",
     createdAt: new Date().toISOString(),
   };
+  store.createTask({
+    id: sourceTaskId,
+    repositoryId: project.repositoryId,
+    content: plan.sourceTasks[0]?.content ?? "Validation task",
+    status: "inbox",
+    createdAt: plan.sourceTasks[0]?.updatedAt ?? new Date().toISOString(),
+    updatedAt: plan.sourceTasks[0]?.updatedAt ?? new Date().toISOString(),
+  }, project.root);
   store.recordPlan(plan, context, "validation-planning-thread");
 
+  const service = new DispatchService(
+    store,
+    new CodexDispatcher(client),
+    new ManagedWorktreeService(registry, managedRoot),
+  );
   let timeout: ReturnType<typeof setTimeout> | null = null;
   const terminalDispatch = new Promise<DispatchRecord>((resolve, reject) => {
     timeout = setTimeout(
@@ -94,15 +110,8 @@ try {
       10 * 60_000,
     );
     service.setListener(() => {
-      const dispatch = store.listDispatches(project.worktreeId)[0];
-      const status = dispatch?.status;
-      if (
-        dispatch &&
-        (status === "completed" ||
-          status === "failed" ||
-          status === "interrupted" ||
-          status === "cancelled")
-      ) {
+      const dispatch = store.listRepositoryDispatches(project.repositoryId)[0];
+      if (dispatch && ["completed", "failed", "interrupted", "cancelled"].includes(dispatch.status)) {
         if (timeout) {
           clearTimeout(timeout);
           timeout = null;
@@ -114,41 +123,55 @@ try {
 
   const started = await service.start(registered, {
     planId: plan.id,
-    itemIndexes: [0],
+    packageId: "update-validation-marker",
   });
-  if (started.dispatches[0]?.status !== "running") {
+  const running = started.dispatches[0];
+  if (running?.status !== "running") {
     throw new Error("Disposable Codex dispatch did not enter the running state");
   }
+  managedPath = running.worktreePath;
 
   const dispatch = await terminalDispatch;
-  if (dispatch.status !== "completed") {
-    throw new Error(dispatch.error ?? "Disposable Codex dispatch did not complete");
+  if (dispatch.status !== "completed" || dispatch.mergeStatus !== "ready") {
+    throw new Error(dispatch.error ?? dispatch.mergeDetail);
   }
-  const [content, status, head] = await Promise.all([
+  const [managedContent, managedStatus, managedHead, baseHeadBeforeMerge] = await Promise.all([
+    readFile(join(dispatch.worktreePath, "validation.txt"), "utf8"),
+    run(["git", "-C", dispatch.worktreePath, "status", "--short"]),
+    run(["git", "-C", dispatch.worktreePath, "rev-parse", "HEAD"]),
+    run(["git", "-C", repositoryPath, "rev-parse", "HEAD"]),
+  ]);
+  if (managedContent !== "after\n" || managedStatus !== "" || managedHead === baseHeadBeforeMerge) {
+    throw new Error("BacklogSmith did not leave one clean committed package in the managed worktree");
+  }
+
+  await service.merge({ dispatchId: dispatch.id });
+  const [baseContent, baseStatus, baseHeadAfterMerge] = await Promise.all([
     readFile(validationFile, "utf8"),
     run(["git", "-C", repositoryPath, "status", "--short"]),
     run(["git", "-C", repositoryPath, "rev-parse", "HEAD"]),
   ]);
-  if (content !== "after\n") {
-    throw new Error("Codex did not produce the expected validation.txt contents");
-  }
-  if (status !== "M validation.txt" && status !== " M validation.txt") {
-    throw new Error(`Codex modified an unexpected file set: ${status || "none"}`);
-  }
-  if (head !== project.head) {
-    throw new Error("Codex created a commit during disposable dispatch validation");
+  if (baseContent !== "after\n" || baseStatus !== "" || baseHeadAfterMerge === baseHeadBeforeMerge) {
+    throw new Error("BacklogSmith did not merge the committed package cleanly");
   }
 
   console.log(JSON.stringify({
     status: dispatch.status,
     model: dispatch.model,
-    modifiedFiles: ["validation.txt"],
-    commitCreated: false,
-    finalResponseCharacters: dispatch.finalResponse?.length ?? 0,
+    managedWorktree: dispatch.worktreePath,
+    packageCommit: managedHead,
+    mergeCommit: baseHeadAfterMerge,
   }, null, 2));
+  await service.prepareForShutdown();
 } finally {
-  service.prepareForShutdown();
+  if (managedPath) {
+    await run(["git", "-C", repositoryPath, "worktree", "remove", "--force", managedPath])
+      .catch(() => undefined);
+  }
   await client.stop();
   store.close();
-  await rm(repositoryPath, { recursive: true, force: true });
+  await Promise.all([
+    rm(repositoryPath, { recursive: true, force: true }),
+    rm(managedRoot, { recursive: true, force: true }),
+  ]);
 }

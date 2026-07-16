@@ -58,8 +58,7 @@ function task(overrides: Partial<TaskItem> = {}): TaskItem {
   return {
     id: "79d4df1f-8e76-43ce-86dd-0ee1526ee935",
     repositoryId,
-    title: "Keep the raw task",
-    details: "Unordered notes",
+    content: "Keep the raw task.\n\nUnordered notes",
     status: "inbox",
     createdAt: "2026-07-15T12:00:00.000Z",
     updatedAt: "2026-07-15T12:00:00.000Z",
@@ -112,10 +111,14 @@ describe("AppStore", () => {
     const dispatch: DispatchRecord = {
       id: "d4978442-f4bd-43ad-8db2-69784a84990f",
       repositoryId,
+      baseWorktreeId: worktreeId,
       worktreeId,
       worktreePath: "/repo",
+      branch: "backlogsmith/test-package",
       planId: "48f60b2f-0535-49aa-805d-171e9863be27",
       planTitle: "Recovery plan",
+      packageId: "recovery",
+      packageTitle: "Recovery",
       repositoryHead: "abc123",
       items: [],
       threadId: "thread-1",
@@ -124,6 +127,10 @@ describe("AppStore", () => {
       status: "running",
       finalResponse: null,
       error: null,
+      mergeStatus: "unavailable",
+      mergeDetail: "The coding task has not completed",
+      mergedAt: null,
+      mergeCommit: null,
       transitions: [
         {
           status: "running",
@@ -152,7 +159,7 @@ describe("AppStore", () => {
     store.close();
   });
 
-  test("adopts path-owned legacy tasks when a repository is registered", async () => {
+  test("migrates legacy task content and resets incompatible derived records", async () => {
     const directory = await mkdtemp(join(tmpdir(), "backlogsmith-store-"));
     const databasePath = join(directory, "legacy.sqlite");
     try {
@@ -243,26 +250,11 @@ describe("AppStore", () => {
       expect(store.listTasks(repositoryId)).toEqual([
         expect.objectContaining({
           repositoryId,
-          title: "Legacy task",
+          content: "Legacy task",
         }),
       ]);
-      expect(store.listPlans(worktreeId)).toEqual([
-        expect.objectContaining({
-          repositoryId,
-          worktreeId,
-          worktreePath: "/repo",
-          title: "Legacy plan",
-        }),
-      ]);
-      expect(store.listDispatches(worktreeId)).toEqual([
-        expect.objectContaining({
-          repositoryId,
-          worktreeId,
-          worktreePath: "/repo",
-          status: "completed",
-          transitions: [],
-        }),
-      ]);
+      expect(store.listPlans(worktreeId)).toEqual([]);
+      expect(store.listDispatches(worktreeId)).toEqual([]);
       store.close();
     } finally {
       await rm(directory, { recursive: true, force: true });

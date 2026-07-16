@@ -8,6 +8,7 @@ import { CodexAppServerClient } from "./codex";
 import { CodexDispatcher } from "./codex-dispatcher";
 import { CodexPlanner } from "./codex-planner";
 import { DispatchService } from "./dispatch-service";
+import { ManagedWorktreeService } from "./managed-worktree-service";
 import { PlanningService } from "./planning-service";
 import { ProjectDiscoveryService } from "./project-discovery-service";
 import { ProjectRegistryService } from "./project-registry-service";
@@ -39,9 +40,14 @@ const planningService = new PlanningService(
   store,
   new CodexPlanner(appServer),
 );
+const managedWorktreeService = new ManagedWorktreeService(
+  projectRegistryService,
+  join(Utils.paths.userData, "worktrees"),
+);
 const dispatchService = new DispatchService(
   store,
   new CodexDispatcher(appServer),
+  managedWorktreeService,
 );
 const applicationService = new ApplicationService(
   store,
@@ -81,9 +87,10 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       createTask: (params) => applicationService.createTask(params),
       setTaskStatus: (params) => applicationService.setTaskStatus(params),
       deleteTask: (params) => applicationService.deleteTask(params),
-      createPlan: (params) => applicationService.createPlan(params),
+      replan: () => applicationService.replan(),
       startDispatch: (params) => applicationService.startDispatch(params),
       cancelDispatch: (params) => applicationService.cancelDispatch(params),
+      mergeDispatch: (params) => applicationService.mergeDispatch(params),
       openCodexTask: (params) => {
         const threadId = applicationService.getCodexThreadId(params);
         return {
@@ -128,8 +135,8 @@ mainWindow.on("close", () => {
     return;
   }
   isClosing = true;
-  dispatchService.prepareForShutdown();
-  void appServer.stop().finally(() => {
+  planningService.stop();
+  void dispatchService.prepareForShutdown().then(() => appServer.stop()).finally(() => {
     store.close();
     Utils.quit();
   });

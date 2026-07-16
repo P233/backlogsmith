@@ -309,7 +309,7 @@ export class CodexAppServerClient {
       approvalPolicy: "never",
       cwd,
       developerInstructions:
-        "The BacklogSmith user explicitly approved this dispatch. Work only inside the provided repository, preserve unrelated changes, execute only the supplied plan items, run proportionate verification, and do not create commits.",
+        "The BacklogSmith user explicitly approved this dispatch into a managed worktree. Work only inside the provided worktree, preserve unrelated changes, execute only the supplied work package, run proportionate verification, leave the validated changes uncommitted for BacklogSmith to finalize, and never commit, push, or merge.",
       ephemeral: false,
       prompt,
       sandbox: "workspace-write",

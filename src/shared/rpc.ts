@@ -28,8 +28,7 @@ export type TaskStatus = "inbox" | "done";
 export interface TaskItem {
   id: string;
   repositoryId: string;
-  title: string;
-  details: string;
+  content: string;
   status: TaskStatus;
   createdAt: string;
   updatedAt: string;
@@ -83,8 +82,8 @@ export interface ProjectRecord {
 
 export interface PlanSourceTask {
   id: string;
-  title: string;
-  details: string;
+  content: string;
+  updatedAt: string;
 }
 
 export interface PlanItem {
@@ -93,6 +92,20 @@ export interface PlanItem {
   prompt: string;
   acceptanceCriteria: string[];
   sourceTaskIds: string[];
+}
+
+export type PackageExecutionMode = "sequential" | "parallel";
+
+export interface WorkPackage {
+  id: string;
+  title: string;
+  summary: string;
+  commitMessage: string;
+  executionMode: PackageExecutionMode;
+  dependsOn: string[];
+  sourceTaskIds: string[];
+  likelyFiles: string[];
+  tasks: PlanItem[];
 }
 
 export interface PlanRecord {
@@ -106,7 +119,7 @@ export interface PlanRecord {
   summary: string;
   sourceTasks: PlanSourceTask[];
   contextFiles: string[];
-  items: PlanItem[];
+  packages: WorkPackage[];
   risks: string[];
   model: string;
   createdAt: string;
@@ -120,6 +133,8 @@ export type DispatchStatus =
   | "completed"
   | "failed"
   | "interrupted";
+
+export type MergeStatus = "unavailable" | "ready" | "blocked" | "merged";
 
 export interface DispatchItem {
   planItemIndex: number;
@@ -138,10 +153,14 @@ export interface DispatchTransition {
 export interface DispatchRecord {
   id: string;
   repositoryId: string;
+  baseWorktreeId: string;
   worktreeId: string;
   worktreePath: string;
+  branch: string;
   planId: string;
   planTitle: string;
+  packageId: string;
+  packageTitle: string;
   repositoryHead: string;
   items: DispatchItem[];
   threadId: string | null;
@@ -150,9 +169,21 @@ export interface DispatchRecord {
   status: DispatchStatus;
   finalResponse: string | null;
   error: string | null;
+  mergeStatus: MergeStatus;
+  mergeDetail: string;
+  mergedAt: string | null;
+  mergeCommit: string | null;
   transitions: DispatchTransition[];
   createdAt: string;
   updatedAt: string;
+}
+
+export type PlanningStatus = "idle" | "scheduled" | "running" | "failed";
+
+export interface PlanningState {
+  status: PlanningStatus;
+  requestedAt: string | null;
+  error: string | null;
 }
 
 export interface WorkspaceSnapshot {
@@ -160,6 +191,7 @@ export interface WorkspaceSnapshot {
   worktrees: WorktreeRecord[];
   project: WorktreeContext;
   tasks: TaskItem[];
+  currentPlan: PlanRecord | null;
   plans: PlanRecord[];
   dispatches: DispatchRecord[];
 }
@@ -170,7 +202,8 @@ export interface ApplicationSnapshot {
   selectedRepositoryId: string | null;
   selectedWorktreeId: string | null;
   workspace: WorkspaceSnapshot | null;
-  activeDispatch: DispatchRecord | null;
+  planning: PlanningState;
+  activeDispatches: DispatchRecord[];
 }
 
 export type BacklogSmithRPC = {
@@ -209,7 +242,7 @@ export type BacklogSmithRPC = {
         response: ApplicationSnapshot;
       };
       createTask: {
-        params: { title: string; details?: string };
+        params: { content: string };
         response: ApplicationSnapshot;
       };
       setTaskStatus: {
@@ -220,15 +253,19 @@ export type BacklogSmithRPC = {
         params: { id: string };
         response: ApplicationSnapshot;
       };
-      createPlan: {
-        params: { taskIds: string[] };
+      replan: {
+        params: Record<string, never>;
         response: ApplicationSnapshot;
       };
       startDispatch: {
-        params: { planId: string; itemIndexes: number[] };
+        params: { planId: string; packageId: string };
         response: ApplicationSnapshot;
       };
       cancelDispatch: {
+        params: { dispatchId: string };
+        response: ApplicationSnapshot;
+      };
+      mergeDispatch: {
         params: { dispatchId: string };
         response: ApplicationSnapshot;
       };

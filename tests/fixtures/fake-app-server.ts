@@ -89,7 +89,8 @@ function handle(value: unknown): void {
     const isWorkspace =
       params.ephemeral === false &&
       params.sandbox === "workspace-write" &&
-      params.developerInstructions?.includes("do not create commits") === true;
+      params.developerInstructions?.includes("leave the validated changes uncommitted") === true &&
+      params.developerInstructions.includes("never commit, push, or merge");
     if (
       params.approvalPolicy !== "never" ||
       params.model !== "gpt-5.3-codex-spark" ||

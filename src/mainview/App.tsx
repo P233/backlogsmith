@@ -5,6 +5,7 @@ import type {
   TaskItem,
   ValidationCheck,
   ValidationSnapshot,
+  WorkPackage,
 } from "../shared/rpc";
 import { desktopApi } from "./desktop";
 import { DispatchHistory } from "./DispatchHistory";
@@ -17,8 +18,6 @@ const statusLabels = {
   warn: "Warning",
   fail: "Failed",
 } as const;
-
-const MAX_PLAN_TASKS = 30;
 
 function CheckCard({ check }: { check: ValidationCheck }) {
   return (
@@ -37,45 +36,20 @@ function CheckCard({ check }: { check: ValidationCheck }) {
 
 interface TaskRowProps {
   busy: boolean;
-  selected: boolean;
-  selectionDisabled: boolean;
-  selectable: boolean;
   task: TaskItem;
   onDelete: (task: TaskItem) => void;
-  onSelect: (task: TaskItem) => void;
   onToggle: (task: TaskItem) => void;
 }
 
-function TaskRow({
-  busy,
-  selected,
-  selectionDisabled,
-  selectable,
-  task,
-  onDelete,
-  onSelect,
-  onToggle,
-}: TaskRowProps) {
+function TaskRow({ busy, task, onDelete, onToggle }: TaskRowProps) {
   const isDone = task.status === "done";
+  const label = task.content.replace(/\s+/g, " ").slice(0, 80);
   return (
     <article className="bs-task" data-status={task.status}>
-      {selectable ? (
-        <button
-          className="bs-task__select"
-          type="button"
-          aria-label={selected ? `Deselect ${task.title}` : `Select ${task.title} for planning`}
-          aria-pressed={selected}
-          disabled={busy || selectionDisabled}
-          onClick={() => onSelect(task)}
-        >
-          <span aria-hidden="true">{selected ? "✓" : ""}</span>
-        </button>
-      ) : (
-        <span className="bs-task__done-mark" aria-hidden="true">✓</span>
-      )}
+      <span className="bs-task__done-mark" aria-hidden="true">{isDone ? "✓" : "•"}</span>
       <div className="bs-task__body">
         <div className="bs-task__heading">
-          <h3>{task.title}</h3>
+          <span>Raw input</span>
           <time dateTime={task.createdAt}>
             {new Date(task.createdAt).toLocaleDateString(undefined, {
               month: "short",
@@ -83,7 +57,7 @@ function TaskRow({
             })}
           </time>
         </div>
-        {task.details ? <p>{task.details}</p> : null}
+        <p>{task.content}</p>
       </div>
       <div className="bs-task__actions">
         <button
@@ -97,7 +71,7 @@ function TaskRow({
         <button
           className="bs-task__delete"
           type="button"
-          aria-label={`Delete ${task.title}`}
+          aria-label={`Delete ${label}`}
           disabled={busy}
           onClick={() => onDelete(task)}
         >
@@ -113,12 +87,7 @@ function App() {
   const [application, setApplication] = useState<ApplicationSnapshot | null>(null);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const [discovering, setDiscovering] = useState(false);
-  const [title, setTitle] = useState("");
-  const [details, setDetails] = useState("");
-  const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set());
-  const [selectedPlanItemIndexes, setSelectedPlanItemIndexes] = useState<Set<number>>(
-    () => new Set(),
-  );
+  const [content, setContent] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -143,41 +112,37 @@ function App() {
   }, []);
 
   const validationChecks = useMemo(
-    () =>
-      validation
-        ? [validation.database, validation.project, validation.codexCli, validation.appServer]
-        : [],
+    () => validation
+      ? [validation.database, validation.project, validation.codexCli, validation.appServer]
+      : [],
     [validation],
   );
   const workspace = application?.workspace ?? null;
+  const planning = application?.planning ?? { status: "idle" as const, requestedAt: null, error: null };
   const discoveredProjects = application?.discoveredProjects ?? [];
   const registeredProjects = application?.projects ?? [];
   const registeredRoots = new Set(
-    registeredProjects.flatMap((project) =>
-      project.worktrees.map((worktree) => worktree.root),
-    ),
+    registeredProjects.flatMap((project) => project.worktrees.map((worktree) => worktree.root)),
   );
   const projectSuggestions = discoveredProjects.filter(
     (project) => !registeredRoots.has(project.path),
   );
   const inboxTasks = workspace?.tasks.filter((task) => task.status === "inbox") ?? [];
   const doneTasks = workspace?.tasks.filter((task) => task.status === "done") ?? [];
-  const latestPlan = workspace?.plans[0] ?? null;
-  const activeDispatch = application?.activeDispatch ?? null;
+  const currentPlan = workspace?.currentPlan ?? null;
+  const activeDispatches = application?.activeDispatches ?? [];
   const visibleDispatches = workspace
-    ? activeDispatch && !workspace.dispatches.some((dispatch) => dispatch.id === activeDispatch.id)
-      ? [activeDispatch, ...workspace.dispatches]
-      : workspace.dispatches
-    : activeDispatch ? [activeDispatch] : [];
+    ? [
+        ...activeDispatches,
+        ...workspace.dispatches.filter(
+          (dispatch) => !activeDispatches.some((active) => active.id === dispatch.id),
+        ),
+      ]
+    : activeDispatches;
   const isBusy = busyAction !== null;
-  const selectableInboxTasks = inboxTasks.slice(0, MAX_PLAN_TASKS);
-  const allSelectableTasksSelected =
-    selectableInboxTasks.length > 0 &&
-    selectableInboxTasks.every((task) => selectedTaskIds.has(task.id));
-
-  useEffect(() => {
-    setSelectedPlanItemIndexes(new Set());
-  }, [latestPlan?.id]);
+  const busyPackageId = busyAction?.startsWith("dispatch:")
+    ? busyAction.slice("dispatch:".length)
+    : null;
 
   async function refreshProjects() {
     setDiscoveryError(null);
@@ -196,8 +161,6 @@ function App() {
     setBusyAction("load");
     try {
       setApplication(await desktopApi.openProject(path));
-      setSelectedTaskIds(new Set());
-      setSelectedPlanItemIndexes(new Set());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -222,8 +185,6 @@ function App() {
     setBusyAction("select-worktree");
     try {
       setApplication(await desktopApi.selectWorktree(worktreeId));
-      setSelectedTaskIds(new Set());
-      setSelectedPlanItemIndexes(new Set());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -234,15 +195,14 @@ function App() {
   async function createTask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!workspace) {
-      setError("Open a repository before adding tasks");
+      setError("Open a repository before adding requirements");
       return;
     }
     setError(null);
     setBusyAction("create");
     try {
-      setApplication(await desktopApi.createTask(title.trim(), details.trim()));
-      setTitle("");
-      setDetails("");
+      setApplication(await desktopApi.createTask(content.trim()));
+      setContent("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -251,9 +211,6 @@ function App() {
   }
 
   async function toggleTask(task: TaskItem) {
-    if (!workspace) {
-      return;
-    }
     setError(null);
     setBusyAction(task.id);
     try {
@@ -263,11 +220,6 @@ function App() {
           task.status === "inbox" ? "done" : "inbox",
         ),
       );
-      setSelectedTaskIds((current) => {
-        const next = new Set(current);
-        next.delete(task.id);
-        return next;
-      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -276,21 +228,14 @@ function App() {
   }
 
   async function deleteTask(task: TaskItem) {
-    if (!workspace) {
-      return;
-    }
-    if (!window.confirm(`Delete “${task.title}”? This cannot be undone.`)) {
+    const preview = task.content.replace(/\s+/g, " ").slice(0, 100);
+    if (!window.confirm(`Delete “${preview}”? This cannot be undone.`)) {
       return;
     }
     setError(null);
     setBusyAction(task.id);
     try {
       setApplication(await desktopApi.deleteTask(task.id));
-      setSelectedTaskIds((current) => {
-        const next = new Set(current);
-        next.delete(task.id);
-        return next;
-      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -298,62 +243,29 @@ function App() {
     }
   }
 
-  function toggleSelection(task: TaskItem) {
-    setSelectedTaskIds((current) => {
-      const next = new Set(current);
-      if (next.has(task.id)) {
-        next.delete(task.id);
-      } else if (next.size < MAX_PLAN_TASKS) {
-        next.add(task.id);
-      }
-      return next;
-    });
-  }
-
-  async function createPlan() {
-    if (!workspace || selectedTaskIds.size === 0) {
-      return;
-    }
+  async function replan() {
     setError(null);
-    setBusyAction("plan");
     try {
-      setApplication(await desktopApi.createPlan([...selectedTaskIds]));
-      setSelectedTaskIds(new Set());
+      setApplication(await desktopApi.replan());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyAction(null);
     }
   }
 
-  function togglePlanItem(index: number) {
-    setSelectedPlanItemIndexes((current) => {
-      const next = new Set(current);
-      if (next.has(index)) {
-        next.delete(index);
-      } else {
-        next.add(index);
-      }
-      return next;
-    });
-  }
-
-  async function dispatchPlan() {
-    if (!workspace || !latestPlan || selectedPlanItemIndexes.size === 0) {
+  async function dispatchPackage(workPackage: WorkPackage) {
+    if (!workspace || !currentPlan) {
       return;
     }
-    const itemIndexes = [...selectedPlanItemIndexes].sort((left, right) => left - right);
     const approved = window.confirm(
-      `Dispatch ${itemIndexes.length} plan item${itemIndexes.length === 1 ? "" : "s"} to Codex?\n\nCodex will receive workspace-write access to ${workspace.project.root} and may edit files. BacklogSmith will use only ChatGPT subscription authentication and will instruct Codex not to commit.`,
+      `Dispatch “${workPackage.title}” to Codex?\n\nBacklogSmith will create a new managed worktree from ${currentPlan.repositoryHead.slice(0, 8)}. Codex may edit and validate only that worktree; BacklogSmith will then create exactly one local commit. Nothing will be pushed or merged automatically.`,
     );
     if (!approved) {
       return;
     }
     setError(null);
-    setBusyAction("dispatch");
+    setBusyAction(`dispatch:${workPackage.id}`);
     try {
-      setApplication(await desktopApi.startDispatch(latestPlan.id, itemIndexes));
-      setSelectedPlanItemIndexes(new Set());
+      setApplication(await desktopApi.startDispatch(currentPlan.id, workPackage.id));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -362,13 +274,30 @@ function App() {
   }
 
   async function cancelDispatch(dispatch: DispatchRecord) {
-    if (!window.confirm("Cancel this running Codex task? Partial file changes may remain.")) {
+    if (!window.confirm("Cancel this running Codex task? Partial changes may remain.")) {
       return;
     }
     setError(null);
-    setBusyAction("cancel-dispatch");
+    setBusyAction(`cancel:${dispatch.id}`);
     try {
       setApplication(await desktopApi.cancelDispatch(dispatch.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function mergeDispatch(dispatch: DispatchRecord) {
+    if (!window.confirm(
+      `Merge “${dispatch.packageTitle}” into its base worktree?\n\nBacklogSmith will create a local merge commit. Nothing will be pushed.`,
+    )) {
+      return;
+    }
+    setError(null);
+    setBusyAction(`merge:${dispatch.id}`);
+    try {
+      setApplication(await desktopApi.mergeDispatch(dispatch.id));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -404,9 +333,7 @@ function App() {
     setError(null);
     setBusyAction("validation");
     try {
-      setValidation(
-        await desktopApi.runValidation(workspace?.project.root ?? ""),
-      );
+      setValidation(await desktopApi.runValidation(workspace?.project.root ?? ""));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -431,10 +358,10 @@ function App() {
       <header className="bs-hero">
         <div>
           <p className="bs-eyebrow">BacklogSmith · Local task foundry</p>
-          <h1>Turn rough ideas into executable work.</h1>
+          <h1>Turn rough requirements into parallel, mergeable work.</h1>
           <p className="bs-hero__summary">
-            Capture raw changes, then let Codex merge and order the work against a bounded
-            snapshot of the repository that actually exists.
+            Capture an unfinished requirement block. BacklogSmith continuously recompiles the
+            complete Inbox into commit-sized work packages grounded in the current repository.
           </p>
         </div>
         <div className="bs-brand-mark" aria-hidden="true">BS</div>
@@ -444,9 +371,7 @@ function App() {
         <div className="bs-project__heading">
           <div>
             <span className="bs-section-label">Project</span>
-            <h2 id="project-heading">
-              {workspace ? workspace.project.name : "Choose a Git project"}
-            </h2>
+            <h2 id="project-heading">{workspace ? workspace.project.name : "Choose a Git project"}</h2>
           </div>
           {workspace ? (
             <div className="bs-project__state" aria-label="Current repository state">
@@ -485,27 +410,25 @@ function App() {
           <div className="bs-project-catalog">
             <span>Projects and worktrees</span>
             <div className="bs-project-list" aria-label="BacklogSmith projects and worktrees">
-              {registeredProjects.flatMap((project) =>
-                project.worktrees.map((worktree) => (
-                  <button
-                    className="bs-project-card"
-                    data-active={application?.selectedWorktreeId === worktree.id}
-                    data-worktree="true"
-                    type="button"
-                    key={worktree.id}
-                    disabled={isBusy || worktree.state !== "available"}
-                    onClick={() => void selectWorktree(worktree.id)}
-                  >
-                    <span>{project.repository.name} · {worktree.branch}</span>
-                    <small>{worktree.root}</small>
-                    <em data-state={worktree.state}>
-                      {worktree.state === "available"
-                        ? worktree.dirty ? "Dirty" : "Clean"
-                        : worktree.state}
-                    </em>
-                  </button>
-                )),
-              )}
+              {registeredProjects.flatMap((project) => project.worktrees.map((worktree) => (
+                <button
+                  className="bs-project-card"
+                  data-active={application?.selectedWorktreeId === worktree.id}
+                  data-worktree="true"
+                  type="button"
+                  key={worktree.id}
+                  disabled={isBusy || worktree.state !== "available"}
+                  onClick={() => void selectWorktree(worktree.id)}
+                >
+                  <span>{project.repository.name} · {worktree.branch}</span>
+                  <small>{worktree.root}</small>
+                  <em data-state={worktree.state}>
+                    {worktree.state === "available"
+                      ? worktree.dirty ? "Dirty" : "Clean"
+                      : worktree.state}
+                  </em>
+                </button>
+              ))) }
             </div>
           </div>
         ) : null}
@@ -513,30 +436,28 @@ function App() {
           <div className="bs-project-catalog">
             <span>Suggested from Codex history</span>
             <div className="bs-project-list" aria-label="Projects found in Codex">
-            {projectSuggestions.map((project) => (
-              <button
-                className="bs-project-card"
-                type="button"
-                key={project.path}
-                disabled={isBusy}
-                onClick={() => void openProject(project.path)}
-              >
-                <span>{project.name}</span>
-                <small>{project.path}</small>
-                <time dateTime={project.lastUsedAt}>
-                  {new Date(project.lastUsedAt).toLocaleDateString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                  })}
-                </time>
-              </button>
-            ))}
+              {projectSuggestions.map((project) => (
+                <button
+                  className="bs-project-card"
+                  type="button"
+                  key={project.path}
+                  disabled={isBusy}
+                  onClick={() => void openProject(project.path)}
+                >
+                  <span>{project.name}</span>
+                  <small>{project.path}</small>
+                  <time dateTime={project.lastUsedAt}>
+                    {new Date(project.lastUsedAt).toLocaleDateString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </time>
+                </button>
+              ))}
             </div>
           </div>
         ) : !discovering && registeredProjects.length === 0 ? (
-          <p className="bs-project__notice">
-            No readable Git projects were found in Codex history.
-          </p>
+          <p className="bs-project__notice">No readable Git projects were found in Codex history.</p>
         ) : null}
       </section>
 
@@ -546,40 +467,30 @@ function App() {
         <section className="bs-composer" aria-labelledby="capture-heading">
           <div>
             <span className="bs-section-label">Capture</span>
-            <h2 id="capture-heading">Add whatever is on your mind</h2>
-            <p>Do not rank or rewrite it yet. The original intent stays intact.</p>
+            <h2 id="capture-heading">Submit the requirement as you thought of it</h2>
+            <p>One submission may contain several features, fixes, constraints, or unfinished ideas.</p>
           </div>
           <form onSubmit={(event) => void createTask(event)}>
             <label className="bs-field">
-              <span>Task</span>
-              <input
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                placeholder="e.g. Make failed imports recoverable"
-                maxLength={160}
-                required
-                disabled={!workspace || isBusy}
-              />
-            </label>
-            <label className="bs-field">
-              <span>Notes</span>
+              <span>Task input</span>
               <textarea
-                value={details}
-                onChange={(event) => setDetails(event.target.value)}
-                placeholder="Context, constraints, examples, or just an unfinished thought…"
-                maxLength={10_000}
-                rows={5}
-                disabled={!workspace || isBusy}
+                value={content}
+                onChange={(event) => setContent(event.target.value)}
+                placeholder="Write everything that should change. Do not split, rank, or rewrite it first…"
+                maxLength={20_000}
+                rows={9}
+                required
+                disabled={!workspace || busyAction === "create"}
               />
             </label>
             <div className="bs-composer__footer">
-              <span>{title.length}/160</span>
+              <span>{content.length}/20,000</span>
               <button
                 className="bs-button bs-button--primary"
                 type="submit"
-                disabled={!workspace || isBusy || title.trim().length === 0}
+                disabled={!workspace || busyAction === "create" || content.trim().length === 0}
               >
-                {busyAction === "create" ? "Adding…" : "Add to inbox"}
+                {busyAction === "create" ? "Submitting…" : "Submit and replan"}
               </button>
             </div>
           </form>
@@ -589,57 +500,35 @@ function App() {
           <div className="bs-inbox__heading">
             <div>
               <span className="bs-section-label">Inbox</span>
-              <h2 id="inbox-heading">Raw tasks</h2>
+              <h2 id="inbox-heading">Raw requirement inputs</h2>
             </div>
-            <div className="bs-inbox__tools">
-              <span className="bs-count">{inboxTasks.length}</span>
-              <button
-                className="bs-button bs-button--primary"
-                type="button"
-                disabled={isBusy || activeDispatch !== null || selectedTaskIds.size === 0}
-                onClick={() => void createPlan()}
-              >
-                {busyAction === "plan"
-                  ? "Organizing…"
-                  : `Organize ${selectedTaskIds.size || "selected"}`}
-              </button>
-            </div>
+            <span className="bs-count">{inboxTasks.length}</span>
           </div>
 
           {workspace && inboxTasks.length > 0 ? (
-            <div className="bs-plan-action" aria-live="polite">
+            <div className="bs-planning-state" data-status={planning.status}>
               <span>
-                {selectedTaskIds.size === 0
-                  ? "Select the tasks Codex should organize."
-                  : selectedTaskIds.size === MAX_PLAN_TASKS
-                    ? `${MAX_PLAN_TASKS} tasks selected — the maximum per plan.`
-                    : `${selectedTaskIds.size} task${selectedTaskIds.size === 1 ? "" : "s"} selected.`}
+                {planning.status === "scheduled" && "Plan update queued"}
+                {planning.status === "running" && "Recompiling the complete Inbox…"}
+                {planning.status === "failed" && `Planning failed: ${planning.error ?? "Unknown error"}`}
+                {planning.status === "idle" && currentPlan && "Plan is current for this Inbox and HEAD"}
+                {planning.status === "idle" && !currentPlan && "Waiting for the first plan"}
               </span>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => {
-                  if (allSelectableTasksSelected) {
-                    setSelectedTaskIds(new Set());
-                  } else {
-                    setSelectedTaskIds(new Set(selectableInboxTasks.map((task) => task.id)));
-                  }
-                }}
-              >
-                {allSelectableTasksSelected ? "Clear selection" : "Select up to 30"}
-              </button>
+              {planning.status === "failed" ? (
+                <button type="button" onClick={() => void replan()}>Retry</button>
+              ) : null}
             </div>
           ) : null}
 
           {!workspace ? (
             <div className="bs-empty">
               <strong>No project selected</strong>
-              <p>Choose a project to see its task inbox.</p>
+              <p>Choose a project to start its requirement Inbox.</p>
             </div>
           ) : inboxTasks.length === 0 ? (
             <div className="bs-empty">
-              <strong>The inbox is clear</strong>
-              <p>Capture the first change without worrying about order.</p>
+              <strong>The Inbox is clear</strong>
+              <p>Submit the first requirement without deciding how many tasks it contains.</p>
             </div>
           ) : (
             <div className="bs-task-list">
@@ -648,12 +537,6 @@ function App() {
                   key={task.id}
                   task={task}
                   busy={isBusy}
-                  selectable
-                  selected={selectedTaskIds.has(task.id)}
-                  selectionDisabled={
-                    !selectedTaskIds.has(task.id) && selectedTaskIds.size >= MAX_PLAN_TASKS
-                  }
-                  onSelect={toggleSelection}
                   onToggle={(item) => void toggleTask(item)}
                   onDelete={(item) => void deleteTask(item)}
                 />
@@ -663,17 +546,13 @@ function App() {
 
           {doneTasks.length > 0 ? (
             <details className="bs-completed">
-              <summary>{doneTasks.length} completed</summary>
+              <summary>{doneTasks.length} completed inputs</summary>
               <div className="bs-task-list">
                 {doneTasks.map((task) => (
                   <TaskRow
                     key={task.id}
                     task={task}
                     busy={isBusy}
-                    selectable={false}
-                    selected={false}
-                    selectionDisabled
-                    onSelect={toggleSelection}
                     onToggle={(item) => void toggleTask(item)}
                     onDelete={(item) => void deleteTask(item)}
                   />
@@ -684,13 +563,14 @@ function App() {
         </section>
       </div>
 
-      {latestPlan ? (
+      {currentPlan ? (
         <PlanView
-          busy={isBusy || activeDispatch !== null}
-          onDispatch={() => void dispatchPlan()}
-          onToggleItem={togglePlanItem}
-          plan={latestPlan}
-          selectedItemIndexes={selectedPlanItemIndexes}
+          busyPackageId={busyPackageId}
+          dispatches={visibleDispatches}
+          onDispatch={(workPackage) => void dispatchPackage(workPackage)}
+          onReplan={() => void replan()}
+          plan={currentPlan}
+          planning={planning}
         />
       ) : null}
 
@@ -700,6 +580,7 @@ function App() {
           dispatches={visibleDispatches}
           onCancel={(dispatch) => void cancelDispatch(dispatch)}
           onCopyThread={(dispatch) => void copyCodexTaskId(dispatch)}
+          onMerge={(dispatch) => void mergeDispatch(dispatch)}
           onOpenThread={(dispatch) => void openCodexTask(dispatch)}
         />
       ) : null}
@@ -726,9 +607,7 @@ function App() {
               <button
                 className="bs-button bs-button--ghost"
                 type="button"
-                disabled={
-                  isBusy || activeDispatch !== null || validation?.appServer.status === "idle"
-                }
+                disabled={isBusy || activeDispatches.length > 0 || validation?.appServer.status === "idle"}
                 onClick={() => void stopAppServer()}
               >
                 Stop App Server

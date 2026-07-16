@@ -5,8 +5,7 @@ import type { RegisteredProject } from "./project-registry-service";
 import { createWorkspaceSnapshot } from "./workspace-snapshot";
 
 const createTaskSchema = z.object({
-  title: z.string().trim().min(1).max(160),
-  details: z.string().trim().max(10_000).default(""),
+  content: z.string().trim().min(1).max(20_000),
 });
 
 const taskMutationSchema = z.object({
@@ -45,8 +44,7 @@ export class TaskService {
       {
         id: this.createId(),
         repositoryId: registered.project.repository.id,
-        title: parsed.title,
-        details: parsed.details,
+        content: parsed.content,
         status: "inbox",
         createdAt: timestamp,
         updatedAt: timestamp,

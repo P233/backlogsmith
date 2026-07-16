@@ -40,8 +40,7 @@ interface WorktreeRow {
 interface TaskRow {
   id: string;
   repository_id: string;
-  title: string;
-  details: string;
+  content: string;
   status: TaskStatus;
   created_at: string;
   updated_at: string;
@@ -105,8 +104,7 @@ function mapTask(row: TaskRow): TaskItem {
   return {
     id: row.id,
     repositoryId: row.repository_id,
-    title: row.title,
-    details: row.details,
+    content: row.content,
     status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -309,9 +307,9 @@ export class AppStore {
     this.database
       .query(
         `INSERT INTO tasks (
-          id, project_path, repository_id, title, details, status, created_at, updated_at
+          id, project_path, repository_id, content, status, created_at, updated_at
         ) VALUES (
-          $id, $sourceWorktreePath, $repositoryId, $title, $details, $status, $createdAt,
+          $id, $sourceWorktreePath, $repositoryId, $content, $status, $createdAt,
           $updatedAt
         )`,
       )
@@ -321,7 +319,7 @@ export class AppStore {
   listTasks(repositoryId: string): TaskItem[] {
     return this.database
       .query<TaskRow, [string]>(
-        `SELECT id, repository_id, title, details, status, created_at, updated_at
+        `SELECT id, repository_id, content, status, created_at, updated_at
          FROM tasks
          WHERE repository_id = ?
          ORDER BY CASE status WHEN 'inbox' THEN 0 ELSE 1 END,
@@ -460,6 +458,20 @@ export class AppStore {
       .filter((dispatch): dispatch is DispatchRecord => dispatch !== null);
   }
 
+  listRepositoryDispatches(repositoryId: string): DispatchRecord[] {
+    return this.database
+      .query<DispatchRow, [string]>(
+        `SELECT id, repository_id, worktree_id, project_path, dispatch_json
+         FROM dispatches
+         WHERE repository_id = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT 100`,
+      )
+      .all(repositoryId)
+      .map(mapDispatch)
+      .filter((dispatch): dispatch is DispatchRecord => dispatch !== null);
+  }
+
   getDispatch(dispatchId: string): DispatchRecord | null {
     const row = this.database
       .query<DispatchRow, [string]>(
@@ -482,6 +494,19 @@ export class AppStore {
       )
       .get();
     return row ? mapDispatch(row) : null;
+  }
+
+  listActiveDispatches(): DispatchRecord[] {
+    return this.database
+      .query<DispatchRow, []>(
+        `SELECT id, repository_id, worktree_id, project_path, dispatch_json
+         FROM dispatches
+         WHERE status IN ('starting', 'running', 'cancelling')
+         ORDER BY created_at DESC, id DESC`,
+      )
+      .all()
+      .map(mapDispatch)
+      .filter((dispatch): dispatch is DispatchRecord => dispatch !== null);
   }
 
   interruptActiveDispatches(updatedAt: string, message: string): number {
@@ -623,6 +648,47 @@ export class AppStore {
     }
   }
 
+  private migrateTaskContentAndResetDerivedData(): void {
+    if (this.hasMigration(7)) {
+      return;
+    }
+    this.database.exec("BEGIN IMMEDIATE;");
+    try {
+      this.database.exec(`
+        DELETE FROM dispatches;
+        DELETE FROM plans;
+        CREATE TABLE tasks_v7 (
+          id TEXT PRIMARY KEY,
+          project_path TEXT NOT NULL,
+          repository_id TEXT REFERENCES repositories(id),
+          content TEXT NOT NULL CHECK (length(content) BETWEEN 1 AND 20000),
+          status TEXT NOT NULL CHECK (status IN ('inbox', 'done')),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO tasks_v7 (
+          id, project_path, repository_id, content, status, created_at, updated_at
+        )
+        SELECT id, project_path, repository_id,
+               CASE WHEN details = '' THEN title ELSE title || char(10) || char(10) || details END,
+               status, created_at, updated_at
+        FROM tasks;
+        DROP TABLE tasks;
+        ALTER TABLE tasks_v7 RENAME TO tasks;
+        CREATE INDEX tasks_project_created_idx
+        ON tasks (project_path, created_at DESC);
+        CREATE INDEX tasks_repository_created_idx
+        ON tasks (repository_id, created_at DESC);
+        INSERT INTO schema_migrations (version, applied_at)
+        VALUES (7, CURRENT_TIMESTAMP);
+        COMMIT;
+      `);
+    } catch (error) {
+      this.database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
   private migrate(): void {
     this.database.exec(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -739,5 +805,6 @@ export class AppStore {
       VALUES (5, CURRENT_TIMESTAMP);
     `);
     this.migrateDispatchStatuses();
+    this.migrateTaskContentAndResetDerivedData();
   }
 }

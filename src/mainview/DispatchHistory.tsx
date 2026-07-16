@@ -15,6 +15,7 @@ interface DispatchHistoryProps {
   dispatches: DispatchRecord[];
   onCancel: (dispatch: DispatchRecord) => void;
   onCopyThread: (dispatch: DispatchRecord) => void;
+  onMerge: (dispatch: DispatchRecord) => void;
   onOpenThread: (dispatch: DispatchRecord) => void;
 }
 
@@ -23,6 +24,7 @@ export function DispatchHistory({
   dispatches,
   onCancel,
   onCopyThread,
+  onMerge,
   onOpenThread,
 }: DispatchHistoryProps) {
   return (
@@ -49,7 +51,7 @@ export function DispatchHistory({
             <div className="bs-dispatch__heading">
               <div>
                 <span>{statusLabels[dispatch.status]}</span>
-                <h3>{dispatch.items.map((item) => item.title).join(" · ")}</h3>
+                <h3>{dispatch.packageTitle}</h3>
               </div>
               <time dateTime={dispatch.createdAt}>
                 {new Date(dispatch.createdAt).toLocaleString()}
@@ -66,7 +68,7 @@ export function DispatchHistory({
               </div>
               <div>
                 <dt>Worktree</dt>
-                <dd>{dispatch.worktreePath}</dd>
+                <dd>{dispatch.branch}</dd>
               </div>
               <div>
                 <dt>Thread</dt>
@@ -99,8 +101,21 @@ export function DispatchHistory({
                     {dispatch.status === "cancelling" ? "Cancelling…" : "Cancel"}
                   </button>
                 ) : null}
+                {dispatch.mergeStatus === "ready" ? (
+                  <button
+                    data-merge="true"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onMerge(dispatch)}
+                  >
+                    Merge into base
+                  </button>
+                ) : null}
               </div>
             ) : null}
+            <p className="bs-dispatch__merge" data-status={dispatch.mergeStatus}>
+              {dispatch.mergeDetail}
+            </p>
             {dispatch.finalResponse ? (
               <details className="bs-dispatch__result">
                 <summary>Codex result</summary>

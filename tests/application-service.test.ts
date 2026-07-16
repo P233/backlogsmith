@@ -74,12 +74,59 @@ describe("ApplicationService", () => {
       now: () => new Date("2026-07-15T13:00:00.000Z"),
     });
     const planning = new PlanningService(store, {
-      generate: async () => {
-        throw new Error("not used");
-      },
+      generate: async (input) => ({
+        threadId: "planning-thread",
+        model: "test-model",
+        output: {
+          title: "Shared plan",
+          summary: "Compile the complete Inbox.",
+          packages: [{
+            id: "shared-task",
+            title: "Shared task",
+            summary: "Implement the shared requirement.",
+            commitMessage: "feat: implement shared task",
+            executionMode: "parallel",
+            dependsOn: [],
+            sourceTaskIds: input.tasks.map((task) => task.id),
+            likelyFiles: [],
+            tasks: [{
+              title: "Implement shared task",
+              description: "Implement the requirement.",
+              prompt: "Implement the requirement with tests.",
+              acceptanceCriteria: ["The requirement is complete"],
+              sourceTaskIds: input.tasks.map((task) => task.id),
+            }],
+          }],
+          risks: [],
+        },
+      }),
+    }, {
+      debounceMs: 0,
+      collectContext: async (project) => ({
+        project: {
+          name: project.name,
+          branch: project.branch,
+          head: project.head,
+          dirty: project.dirty,
+        },
+        topLevelEntries: [],
+        workingTreeChanges: [],
+        recentCommits: [],
+        files: [],
+        warnings: [],
+      }),
     });
     const dispatch = new DispatchService(store, {
       start: async () => {
+        throw new Error("not used");
+      },
+    }, {
+      create: async () => {
+        throw new Error("not used");
+      },
+      evaluate: async () => ({ status: "blocked", detail: "not used" }),
+      finalize: async () => ({ status: "blocked", detail: "not used" }),
+      merge: async () => {
         throw new Error("not used");
       },
     });
@@ -111,13 +158,20 @@ describe("ApplicationService", () => {
         worktrees: [{ id: mainWorktreeId }, { id: linkedWorktreeId }],
       },
     });
+    const planned = new Promise<void>((resolve) => {
+      application.setListener((snapshot) => {
+        if (snapshot.workspace?.currentPlan) {
+          resolve();
+        }
+      });
+    });
     const withTask = await application.createTask({
-      title: "Shared task",
-      details: "Visible from every worktree",
+      content: "Shared task. Visible from every worktree.",
     });
     expect(withTask.workspace?.tasks).toEqual([
       expect.objectContaining({ id: taskId, repositoryId }),
     ]);
+    await planned;
 
     const switched = await application.selectWorktree({ worktreeId: linkedWorktreeId });
     expect(switched).toMatchObject({
@@ -128,6 +182,7 @@ describe("ApplicationService", () => {
         plans: [],
       },
     });
+    planning.stop();
     store.close();
   });
 });

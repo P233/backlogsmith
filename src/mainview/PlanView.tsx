@@ -1,31 +1,58 @@
 import { useMemo } from "react";
-import type { PlanRecord } from "../shared/rpc";
+import type {
+  DispatchRecord,
+  PlanRecord,
+  PlanningState,
+  WorkPackage,
+} from "../shared/rpc";
 
 interface PlanViewProps {
-  busy: boolean;
-  onDispatch: () => void;
-  onToggleItem: (index: number) => void;
+  busyPackageId: string | null;
+  dispatches: DispatchRecord[];
+  onDispatch: (workPackage: WorkPackage) => void;
+  onReplan: () => void;
   plan: PlanRecord;
-  selectedItemIndexes: Set<number>;
+  planning: PlanningState;
 }
 
 export function PlanView({
-  busy,
+  busyPackageId,
+  dispatches,
   onDispatch,
-  onToggleItem,
+  onReplan,
   plan,
-  selectedItemIndexes,
+  planning,
 }: PlanViewProps) {
-  const sourceTitles = useMemo(
-    () => new Map(plan.sourceTasks.map((task) => [task.id, task.title])),
+  const sources = useMemo(
+    () => new Map(plan.sourceTasks.map((task) => [task.id, task.content])),
     [plan.sourceTasks],
+  );
+  const packageDispatches = useMemo(
+    () => {
+      const latest = new Map<string, DispatchRecord>();
+      for (const dispatch of dispatches) {
+        if (dispatch.planId === plan.id && !latest.has(dispatch.packageId)) {
+          latest.set(dispatch.packageId, dispatch);
+        }
+      }
+      return latest;
+    },
+    [dispatches, plan.id],
+  );
+  const mergedPackages = useMemo(
+    () => new Set(
+      dispatches
+        .filter((dispatch) => dispatch.planId === plan.id && dispatch.mergedAt !== null)
+        .map((dispatch) => dispatch.packageId),
+    ),
+    [dispatches, plan.id],
   );
 
   return (
     <section className="bs-plan" aria-labelledby="plan-heading">
       <header className="bs-plan__header">
         <div>
-          <span className="bs-section-label">Latest plan</span>
+          <span className="bs-section-label">Current execution plan</span>
           <h2 id="plan-heading">{plan.title}</h2>
           <p>{plan.summary}</p>
         </div>
@@ -40,84 +67,141 @@ export function PlanView({
               <dd>{plan.repositoryHead.slice(0, 8)}{plan.repositoryDirty ? " · dirty" : " · clean"}</dd>
             </div>
             <div>
-              <dt>Context</dt>
-              <dd>{plan.contextFiles.length} files</dd>
+              <dt>Packages</dt>
+              <dd>{plan.packages.length}</dd>
             </div>
           </dl>
-          <div className="bs-plan__dispatch">
-            <span>{selectedItemIndexes.size} selected</span>
-            <button
-              className="bs-button bs-button--primary"
-              type="button"
-              disabled={busy || selectedItemIndexes.size === 0}
-              onClick={onDispatch}
-            >
-              {busy ? "Codex is running…" : "Dispatch to Codex"}
-            </button>
-          </div>
+          <button
+            className="bs-button bs-button--secondary"
+            type="button"
+            disabled={planning.status === "running" || planning.status === "scheduled"}
+            onClick={onReplan}
+          >
+            {planning.status === "running" || planning.status === "scheduled"
+              ? "Replanning…"
+              : "Replan now"}
+          </button>
         </div>
       </header>
 
-      <ol className="bs-plan__items">
-        {plan.items.map((item, index) => (
-          <li key={`${plan.id}-${index}`}>
+      <div className="bs-package-list">
+        {plan.packages.map((workPackage, index) => {
+          const dispatch = packageDispatches.get(workPackage.id);
+          const dependenciesReady = workPackage.dependsOn.every((id) => mergedPackages.has(id));
+          const active = dispatch?.status === "starting" ||
+            dispatch?.status === "running" ||
+            dispatch?.status === "cancelling";
+          const alreadyDispatched = dispatch &&
+            !["failed", "cancelled", "interrupted"].includes(dispatch.status);
+          const dispatchLabel = busyPackageId === workPackage.id
+            ? "Creating worktree…"
+            : !dispatch
+              ? "Dispatch package"
+              : ["failed", "cancelled", "interrupted"].includes(dispatch.status)
+                ? "Retry dispatch"
+                : dispatch.mergedAt
+                  ? "Merged"
+                  : dispatch.mergeStatus === "ready"
+                    ? "Ready to merge"
+                    : "Dispatched";
+          return (
             <article
-              className="bs-plan-item"
-              data-selected={selectedItemIndexes.has(index)}
+              className="bs-package"
+              data-mode={workPackage.executionMode}
+              key={workPackage.id}
             >
-              <div className="bs-plan-item__rail">
-                <button
-                  className="bs-plan-item__select"
-                  type="button"
-                  aria-label={
-                    selectedItemIndexes.has(index)
-                      ? `Deselect ${item.title}`
-                      : `Select ${item.title} for Codex dispatch`
-                  }
-                  aria-pressed={selectedItemIndexes.has(index)}
-                  disabled={busy}
-                  onClick={() => onToggleItem(index)}
-                >
-                  <span aria-hidden="true">
-                    {selectedItemIndexes.has(index) ? "✓" : ""}
-                  </span>
-                </button>
-                <div className="bs-plan-item__order" aria-hidden="true">
+              <header className="bs-package__header">
+                <div className="bs-package__index" aria-hidden="true">
                   {String(index + 1).padStart(2, "0")}
                 </div>
-              </div>
-              <div className="bs-plan-item__body">
-                <h3>{item.title}</h3>
-                <p className="bs-plan-item__description">{item.description}</p>
-                <div className="bs-plan-item__sources" aria-label="Source tasks">
-                  {item.sourceTaskIds.map((id) => (
-                    <span key={id}>{sourceTitles.get(id) ?? "Unknown source task"}</span>
-                  ))}
+                <div className="bs-package__heading">
+                  <div className="bs-package__badges">
+                    <span>{workPackage.executionMode === "parallel" ? "Parallel" : "Sequential"}</span>
+                    <span>One worktree · one commit</span>
+                  </div>
+                  <h3>{workPackage.title}</h3>
+                  <p>{workPackage.summary}</p>
                 </div>
-                <details className="bs-plan-item__prompt">
-                  <summary>Codex prompt</summary>
-                  <p>{item.prompt}</p>
-                </details>
-                <div className="bs-plan-item__acceptance">
-                  <h4>Acceptance criteria</h4>
-                  <ul>
-                    {item.acceptanceCriteria.map((criterion) => (
-                      <li key={criterion}>{criterion}</li>
-                    ))}
-                  </ul>
+                <div className="bs-package__dispatch">
+                  {dispatch ? <span data-status={dispatch.status}>{dispatch.status}</span> : null}
+                  <button
+                    className="bs-button bs-button--primary"
+                    type="button"
+                    disabled={
+                      busyPackageId !== null ||
+                      active ||
+                      Boolean(alreadyDispatched) ||
+                      !dependenciesReady ||
+                      plan.repositoryDirty
+                    }
+                    onClick={() => onDispatch(workPackage)}
+                  >
+                    {dispatchLabel}
+                  </button>
+                  {!dependenciesReady ? <small>Merge dependencies first</small> : null}
+                  {plan.repositoryDirty ? <small>Base worktree must be clean</small> : null}
                 </div>
+              </header>
+
+              <dl className="bs-package__metadata">
+                <div>
+                  <dt>Commit</dt>
+                  <dd>{workPackage.commitMessage}</dd>
+                </div>
+                <div>
+                  <dt>Depends on</dt>
+                  <dd>{workPackage.dependsOn.length > 0 ? workPackage.dependsOn.join(", ") : "None"}</dd>
+                </div>
+                <div>
+                  <dt>Likely files</dt>
+                  <dd>{workPackage.likelyFiles.length > 0 ? workPackage.likelyFiles.join(", ") : "Discover during execution"}</dd>
+                </div>
+              </dl>
+
+              <div className="bs-package__sources" aria-label="Source Inbox entries">
+                {workPackage.sourceTaskIds.map((id) => (
+                  <span key={id}>{sources.get(id) ?? "Unknown source input"}</span>
+                ))}
               </div>
+
+              <ol className="bs-package__tasks">
+                {workPackage.tasks.map((task, taskIndex) => (
+                  <li key={`${workPackage.id}-${taskIndex}`}>
+                    <article className="bs-plan-item">
+                      <div className="bs-plan-item__rail">
+                        <div className="bs-plan-item__order" aria-hidden="true">
+                          {String(taskIndex + 1).padStart(2, "0")}
+                        </div>
+                      </div>
+                      <div className="bs-plan-item__body">
+                        <h4>{task.title}</h4>
+                        <p className="bs-plan-item__description">{task.description}</p>
+                        <details className="bs-plan-item__prompt">
+                          <summary>Codex prompt</summary>
+                          <p>{task.prompt}</p>
+                        </details>
+                        <div className="bs-plan-item__acceptance">
+                          <h5>Acceptance criteria</h5>
+                          <ul>
+                            {task.acceptanceCriteria.map((criterion) => (
+                              <li key={criterion}>{criterion}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    </article>
+                  </li>
+                ))}
+              </ol>
             </article>
-          </li>
-        ))}
-      </ol>
+          );
+        })}
+      </div>
 
       {plan.risks.length > 0 ? (
         <aside className="bs-plan__risks" aria-label="Planning risks">
           <h3>Risks and assumptions</h3>
-          <ul>
-            {plan.risks.map((risk) => <li key={risk}>{risk}</li>)}
-          </ul>
+          <ul>{plan.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul>
         </aside>
       ) : null}
     </section>

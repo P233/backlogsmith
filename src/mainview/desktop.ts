@@ -47,16 +47,17 @@ export const desktopApi = {
   chooseProjectDirectory: () => requests().chooseProjectDirectory({}),
   openProject: (path: string) => requests().openProject({ path }),
   selectWorktree: (worktreeId: string) => requests().selectWorktree({ worktreeId }),
-  createTask: (title: string, details: string) =>
-    requests().createTask({ title, details }),
+  createTask: (content: string) => requests().createTask({ content }),
   setTaskStatus: (id: string, status: TaskStatus) =>
     requests().setTaskStatus({ id, status }),
   deleteTask: (id: string) => requests().deleteTask({ id }),
-  createPlan: (taskIds: string[]) => requests().createPlan({ taskIds }),
-  startDispatch: (planId: string, itemIndexes: number[]) =>
-    requests().startDispatch({ planId, itemIndexes }),
+  replan: () => requests().replan({}),
+  startDispatch: (planId: string, packageId: string) =>
+    requests().startDispatch({ planId, packageId }),
   cancelDispatch: (dispatchId: string) =>
     requests().cancelDispatch({ dispatchId }),
+  mergeDispatch: (dispatchId: string) =>
+    requests().mergeDispatch({ dispatchId }),
   openCodexTask: (dispatchId: string) =>
     requests().openCodexTask({ dispatchId }),
   subscribeValidation(listener: (snapshot: ValidationSnapshot) => void) {

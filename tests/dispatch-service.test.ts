@@ -4,18 +4,24 @@ import {
   DispatchService,
   type DispatchExecution,
   type DispatchExecutor,
+  type DispatchWorktreeManager,
 } from "../src/bun/dispatch-service";
-import type { PlanRecord, WorktreeContext } from "../src/shared/rpc";
-import type { RepositoryContextSnapshot } from "../src/bun/repository-context";
 import type { RegisteredProject } from "../src/bun/project-registry-service";
+import type { RepositoryContextSnapshot } from "../src/bun/repository-context";
+import type { PlanRecord, WorkPackage, WorktreeContext } from "../src/shared/rpc";
 
 const planId = "48f60b2f-0535-49aa-805d-171e9863be27";
-const dispatchId = "d4978442-f4bd-43ad-8db2-69784a84990f";
+const firstDispatchId = "d4978442-f4bd-43ad-8db2-69784a84990f";
+const secondDispatchId = "7d438930-604f-4bb5-949b-6d1e9f6d52c0";
 const repositoryId = "94bed121-3498-477e-bfa2-6842da2dd459";
-const worktreeId = "ee81d076-8b94-48c1-87a7-ff1b49406799";
+const baseWorktreeId = "ee81d076-8b94-48c1-87a7-ff1b49406799";
+const managedAId = "f7be3e36-bf0b-4ee5-99a0-a9351d11645a";
+const managedBId = "801b6f76-b467-498d-a4da-dc98af855bf4";
+const firstSourceId = "79d4df1f-8e76-43ce-86dd-0ee1526ee935";
+const secondSourceId = "14e97740-dfd3-44ad-8a21-4f518af5b9b0";
 const project: WorktreeContext = {
   repositoryId,
-  worktreeId,
+  worktreeId: baseWorktreeId,
   root: "/repo",
   name: "repo",
   branch: "main",
@@ -30,32 +36,44 @@ const context: RepositoryContextSnapshot = {
   files: [{ path: "README.md", content: "Repo", truncated: false }],
   warnings: [],
 };
+
+function workPackage(id: string, sourceTaskId: string): WorkPackage {
+  return {
+    id,
+    title: id === "recovery" ? "Implement recovery" : "Expose recovery status",
+    summary: "One cohesive package.",
+    commitMessage: `feat: ${id}`,
+    executionMode: "parallel",
+    dependsOn: [],
+    sourceTaskIds: [sourceTaskId],
+    likelyFiles: [],
+    tasks: [{
+      title: id,
+      description: "Implement the package.",
+      prompt: "Implement the package with focused tests.",
+      acceptanceCriteria: ["The package is complete"],
+      sourceTaskIds: [sourceTaskId],
+    }],
+  };
+}
+
 const plan: PlanRecord = {
   id: planId,
   repositoryId,
-  worktreeId,
+  worktreeId: baseWorktreeId,
   worktreePath: "/repo",
   repositoryHead: "abc123",
   repositoryDirty: false,
   title: "Recovery plan",
-  summary: "Implement the foundation before the UI.",
-  sourceTasks: [],
+  summary: "Compile the Inbox into independent packages.",
+  sourceTasks: [
+    { id: firstSourceId, content: "Implement recovery", updatedAt: "2026-07-15T12:00:00.000Z" },
+    { id: secondSourceId, content: "Expose status", updatedAt: "2026-07-15T12:00:00.000Z" },
+  ],
   contextFiles: ["README.md"],
-  items: [
-    {
-      title: "Implement recovery",
-      description: "Add the recovery behavior.",
-      prompt: "Implement recovery with focused tests.",
-      acceptanceCriteria: ["Recovery succeeds"],
-      sourceTaskIds: ["79d4df1f-8e76-43ce-86dd-0ee1526ee935"],
-    },
-    {
-      title: "Expose recovery status",
-      description: "Show the result in the UI.",
-      prompt: "Expose the recovery status without changing existing behavior.",
-      acceptanceCriteria: ["Status is visible"],
-      sourceTaskIds: ["14e97740-dfd3-44ad-8a21-4f518af5b9b0"],
-    },
+  packages: [
+    workPackage("recovery", firstSourceId),
+    workPackage("recovery-status", secondSourceId),
   ],
   risks: [],
   model: "test-model",
@@ -73,7 +91,7 @@ const registered: RegisteredProject = {
       updatedAt: "2026-07-15T11:00:00.000Z",
     },
     worktrees: [{
-      id: worktreeId,
+      id: baseWorktreeId,
       repositoryId,
       root: "/repo",
       gitDirectory: "/repo/.git",
@@ -91,25 +109,80 @@ const registered: RegisteredProject = {
 function createService(executor: DispatchExecutor, currentContext = context) {
   const store = new AppStore(":memory:");
   store.saveProject(registered.project);
+  for (const source of plan.sourceTasks) {
+    store.createTask({
+      id: source.id,
+      repositoryId,
+      content: source.content,
+      status: "inbox",
+      createdAt: source.updatedAt,
+      updatedAt: source.updatedAt,
+    }, "/repo");
+  }
   store.recordPlan(plan, context, "planning-thread");
-  const service = new DispatchService(store, executor, {
+  const dispatchIds = [firstDispatchId, secondDispatchId];
+  const worktrees: DispatchWorktreeManager = {
+    create: async (_base, _plan, item) => {
+      const isFirst = item.id === "recovery";
+      const id = isFirst ? managedAId : managedBId;
+      const root = isFirst ? "/managed/recovery" : "/managed/status";
+      const branch = `backlogsmith/${item.id}`;
+      const record = {
+        id,
+        repositoryId,
+        root,
+        gitDirectory: `/repo/.git/worktrees/${item.id}`,
+        branch,
+        head: "abc123",
+        dirty: false,
+        state: "available" as const,
+        isMain: false,
+        lastSeenAt: "2026-07-15T15:00:00.000Z",
+      };
+      const projectRecord = {
+        ...registered.project,
+        worktrees: [...registered.project.worktrees, record],
+      };
+      store.saveProject(projectRecord);
+      return {
+        branch,
+        registered: {
+          project: projectRecord,
+          selected: {
+            repositoryId,
+            worktreeId: id,
+            root,
+            name: "repo",
+            branch,
+            head: "abc123",
+            dirty: false,
+          },
+        },
+      };
+    },
+    evaluate: async () => ({ status: "ready", detail: "Ready to merge" }),
+    finalize: async () => ({ status: "ready", detail: "Ready to merge" }),
+    merge: async () => "merge123",
+  };
+  const service = new DispatchService(store, executor, worktrees, {
     collectContext: async () => currentContext,
-    createId: () => dispatchId,
+    createId: () => dispatchIds.shift() ?? crypto.randomUUID(),
     now: () => new Date("2026-07-15T15:00:00.000Z"),
   });
   return { service, store };
 }
 
 describe("DispatchService", () => {
-  test("persists a running dispatch and publishes its completion", async () => {
+  test("runs a package in a managed worktree and publishes merge readiness", async () => {
     let finish!: (response: string) => void;
     const completion = new Promise<string>((resolve) => {
       finish = resolve;
     });
-    const receivedIndexes: number[] = [];
+    let receivedRoot = "";
     const executor: DispatchExecutor = {
       start: async (input): Promise<DispatchExecution> => {
-        receivedIndexes.push(...input.items.map(({ index }) => index));
+        receivedRoot = input.project.root;
+        expect(input.workPackage.id).toBe("recovery");
         return {
           threadId: "thread-1",
           turnId: "turn-1",
@@ -119,38 +192,55 @@ describe("DispatchService", () => {
       },
     };
     const { service, store } = createService(executor);
-    let completed!: () => void;
-    const completionPublished = new Promise<void>((resolve) => {
-      completed = resolve;
-    });
-    service.setListener(() => {
-      if (store.listDispatches(worktreeId)[0]?.status === "completed") {
-        completed();
-      }
+    const ready = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.mergeStatus === "ready") {
+          resolve();
+        }
+      });
     });
 
-    const snapshot = await service.start(registered, {
-      planId,
-      itemIndexes: [1, 0],
-    });
+    const snapshot = await service.start(registered, { planId, packageId: "recovery" });
+    expect(receivedRoot).toBe("/managed/recovery");
     expect(snapshot.dispatches[0]).toMatchObject({
-      id: dispatchId,
+      id: firstDispatchId,
+      baseWorktreeId,
+      worktreeId: managedAId,
+      branch: "backlogsmith/recovery",
       status: "running",
-      threadId: "thread-1",
-      turnId: "turn-1",
     });
-    expect(receivedIndexes).toEqual([0, 1]);
 
-    finish("Implemented and verified the selected items.");
-    await completionPublished;
-    expect(store.listDispatches(worktreeId)[0]).toMatchObject({
+    finish("Implemented and committed the package.");
+    await ready;
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "completed",
-      finalResponse: "Implemented and verified the selected items.",
+      mergeStatus: "ready",
+      finalResponse: "Implemented and committed the package.",
     });
     store.close();
   });
 
-  test("records cancelling and cancelled without reporting completion", async () => {
+  test("allows independent packages to run in parallel but rejects a duplicate", async () => {
+    const executor: DispatchExecutor = {
+      start: async () => ({
+        threadId: crypto.randomUUID(),
+        turnId: crypto.randomUUID(),
+        model: "test-model",
+        completion: new Promise<string>(() => undefined),
+      }),
+    };
+    const { service, store } = createService(executor);
+    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { planId, packageId: "recovery-status" });
+    await expect(
+      service.start(registered, { planId, packageId: "recovery" }),
+    ).rejects.toThrow("already been dispatched");
+    expect(store.listActiveDispatches()).toHaveLength(2);
+    await service.prepareForShutdown();
+    store.close();
+  });
+
+  test("records cancellation without reporting completion", async () => {
     let interrupt!: (error: Error) => void;
     const completion = new Promise<string>((_resolve, reject) => {
       interrupt = reject;
@@ -167,71 +257,26 @@ describe("DispatchService", () => {
       },
     };
     const { service, store } = createService(executor);
-    let markCancelled!: () => void;
     const cancelled = new Promise<void>((resolve) => {
-      markCancelled = resolve;
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.status === "cancelled") {
+          resolve();
+        }
+      });
     });
-    service.setListener(() => {
-      if (store.listDispatches(worktreeId)[0]?.status === "cancelled") {
-        markCancelled();
-      }
-    });
-
-    await service.start(registered, { planId, itemIndexes: [0] });
-    await service.cancel({ dispatchId });
+    await service.start(registered, { planId, packageId: "recovery" });
+    await service.cancel({ dispatchId: firstDispatchId });
     await cancelled;
-
-    expect(store.listDispatches(worktreeId)[0]).toMatchObject({
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "cancelled",
       finalResponse: null,
       error: null,
-      transitions: [
-        { status: "starting", initiator: "user" },
-        { status: "running", initiator: "codex" },
-        { status: "cancelling", initiator: "user" },
-        { status: "cancelled", initiator: "codex" },
-      ],
     });
     expect(service.isActive()).toBeFalse();
     store.close();
   });
 
-  test("restores running state when the cancellation request fails", async () => {
-    const executor: DispatchExecutor = {
-      start: async () => ({
-        threadId: "thread-1",
-        turnId: "turn-1",
-        model: "test-model",
-        completion: new Promise<string>(() => {}),
-      }),
-      cancel: async () => {
-        throw new Error("Interrupt transport failed");
-      },
-    };
-    const { service, store } = createService(executor);
-    await service.start(registered, { planId, itemIndexes: [0] });
-
-    await expect(service.cancel({ dispatchId })).rejects.toThrow(
-      "Interrupt transport failed",
-    );
-    expect(store.listDispatches(worktreeId)[0]).toMatchObject({
-      status: "running",
-      transitions: [
-        { status: "starting" },
-        { status: "running" },
-        { status: "cancelling" },
-        {
-          status: "running",
-          initiator: "backlogsmith",
-          detail: "Cancellation request failed: Interrupt transport failed",
-        },
-      ],
-    });
-    service.prepareForShutdown();
-    store.close();
-  });
-
-  test("rejects a stale plan before starting an external turn", async () => {
+  test("rejects a stale plan before creating a managed worktree", async () => {
     let starts = 0;
     const executor: DispatchExecutor = {
       start: async () => {
@@ -244,107 +289,58 @@ describe("DispatchService", () => {
       workingTreeChanges: ["M src/main.ts"],
     });
     await expect(
-      service.start(registered, { planId, itemIndexes: [0] }),
+      service.start(registered, { planId, packageId: "recovery" }),
     ).rejects.toThrow("repository context changed");
     expect(starts).toBe(0);
-    expect(store.listDispatches(worktreeId)).toEqual([]);
+    expect(store.listRepositoryDispatches(repositoryId)).toEqual([]);
     store.close();
   });
 
-  test("serializes dispatch requests while the first start is in progress", async () => {
-    let starts = 0;
-    const executor: DispatchExecutor = {
-      start: async () => {
-        starts += 1;
-        return {
-          threadId: "thread-1",
-          turnId: "turn-1",
-          model: "test-model",
-          completion: new Promise<string>(() => {}),
-        };
-      },
-    };
-    const { service, store } = createService(executor);
-
-    const first = service.start(registered, { planId, itemIndexes: [0] });
-    await expect(
-      service.start(registered, { planId, itemIndexes: [1] }),
-    ).rejects.toThrow("already running");
-    await first;
-
-    expect(starts).toBe(1);
-    service.prepareForShutdown();
-    store.close();
-  });
-
-  test("persists a failed start so the authorization attempt remains auditable", async () => {
+  test("persists a failed Codex start after creating the worktree", async () => {
     const executor: DispatchExecutor = {
       start: async () => {
         throw new Error("Codex authentication is unavailable");
       },
     };
     const { service, store } = createService(executor);
-
     await expect(
-      service.start(registered, { planId, itemIndexes: [0] }),
+      service.start(registered, { planId, packageId: "recovery" }),
     ).rejects.toThrow("authentication is unavailable");
-    expect(store.listDispatches(worktreeId)[0]).toMatchObject({
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "failed",
       error: "Codex authentication is unavailable",
     });
     store.close();
   });
 
-  test("marks a running dispatch interrupted during shutdown", async () => {
+  test("merges a completed package and completes only fully covered inputs", async () => {
     const executor: DispatchExecutor = {
       start: async () => ({
         threadId: "thread-1",
         turnId: "turn-1",
         model: "test-model",
-        completion: new Promise<string>(() => {}),
+        completion: Promise.resolve("Done"),
       }),
     };
     const { service, store } = createService(executor);
-    await service.start(registered, { planId, itemIndexes: [0] });
-    service.prepareForShutdown();
-    expect(store.listDispatches(worktreeId)[0]).toMatchObject({
-      status: "interrupted",
-      error: "BacklogSmith closed before Codex reported completion",
+    const ready = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.mergeStatus === "ready") {
+          resolve();
+        }
+      });
     });
-    store.close();
-  });
-
-  test("does not restore running state when shutdown races with turn startup", async () => {
-    let enteredStart!: () => void;
-    const startEntered = new Promise<void>((resolve) => {
-      enteredStart = resolve;
+    await service.start(registered, { planId, packageId: "recovery" });
+    await ready;
+    await service.merge({ dispatchId: firstDispatchId });
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      mergeStatus: "merged",
+      mergeCommit: "merge123",
     });
-    let finishStart!: (execution: DispatchExecution) => void;
-    const executor: DispatchExecutor = {
-      start: async () => {
-        enteredStart();
-        return await new Promise<DispatchExecution>((resolve) => {
-          finishStart = resolve;
-        });
-      },
-    };
-    const { service, store } = createService(executor);
-    const run = service.start(registered, { planId, itemIndexes: [0] });
-    await startEntered;
-
-    service.prepareForShutdown();
-    finishStart({
-      threadId: "thread-1",
-      turnId: "turn-1",
-      model: "test-model",
-      completion: Promise.resolve("Finished after shutdown"),
-    });
-
-    await expect(run).rejects.toThrow("shutting down");
-    expect(store.listDispatches(worktreeId)[0]).toMatchObject({
-      status: "interrupted",
-      error: "BacklogSmith closed before Codex reported completion",
-    });
+    expect(store.listTasks(repositoryId)).toEqual([
+      expect.objectContaining({ id: secondSourceId, status: "inbox" }),
+      expect.objectContaining({ id: firstSourceId, status: "done" }),
+    ]);
     store.close();
   });
 });

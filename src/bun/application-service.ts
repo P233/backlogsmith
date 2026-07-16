@@ -26,7 +26,9 @@ export class ApplicationService {
     private readonly tasks: TaskService,
     private readonly planning: PlanningService,
     private readonly dispatch: DispatchService,
-  ) {}
+  ) {
+    this.planning.setListener(() => this.publishCurrent());
+  }
 
   setListener(listener: (snapshot: ApplicationSnapshot) => void): void {
     this.listener = listener;
@@ -45,7 +47,8 @@ export class ApplicationService {
       selectedRepositoryId: registered?.project.repository.id ?? null,
       selectedWorktreeId: registered?.selected.worktreeId ?? null,
       workspace: registered ? this.tasks.load(registered) : null,
-      activeDispatch: this.store.getActiveDispatch(),
+      planning: this.planning.getState(registered?.selected.worktreeId ?? null),
+      activeDispatches: this.store.listActiveDispatches(),
     };
   }
 
@@ -59,6 +62,7 @@ export class ApplicationService {
       pathSchema.parse((input as { path?: unknown })?.path),
     );
     this.select(registered);
+    this.ensurePlan(registered);
     return this.getSnapshot();
   }
 
@@ -68,26 +72,33 @@ export class ApplicationService {
     );
     const registered = await this.registry.resolve(worktreeId);
     this.select(registered);
+    this.ensurePlan(registered);
     return this.getSnapshot();
   }
 
   async createTask(input: unknown): Promise<ApplicationSnapshot> {
-    this.tasks.create(await this.requireSelection(), input);
+    const registered = await this.requireSelection();
+    this.tasks.create(registered, input);
+    this.planning.request(registered);
     return this.getSnapshot();
   }
 
   async setTaskStatus(input: unknown): Promise<ApplicationSnapshot> {
-    this.tasks.setStatus(await this.requireSelection(), input);
+    const registered = await this.requireSelection();
+    this.tasks.setStatus(registered, input);
+    this.planning.request(registered);
     return this.getSnapshot();
   }
 
   async deleteTask(input: unknown): Promise<ApplicationSnapshot> {
-    this.tasks.delete(await this.requireSelection(), input);
+    const registered = await this.requireSelection();
+    this.tasks.delete(registered, input);
+    this.planning.request(registered);
     return this.getSnapshot();
   }
 
-  async createPlan(input: unknown): Promise<ApplicationSnapshot> {
-    await this.planning.create(await this.requireSelection(), input);
+  async replan(): Promise<ApplicationSnapshot> {
+    this.planning.request(await this.requireSelection());
     return this.getSnapshot();
   }
 
@@ -98,6 +109,15 @@ export class ApplicationService {
 
   async cancelDispatch(input: unknown): Promise<ApplicationSnapshot> {
     await this.dispatch.cancel(input);
+    return this.getSnapshot();
+  }
+
+  async mergeDispatch(input: unknown): Promise<ApplicationSnapshot> {
+    const registered = await this.requireSelection();
+    await this.dispatch.merge(input);
+    const refreshed = await this.registry.resolve(registered.selected.worktreeId);
+    this.select(refreshed);
+    this.planning.request(refreshed);
     return this.getSnapshot();
   }
 
@@ -118,6 +138,16 @@ export class ApplicationService {
 
   private select(registered: RegisteredProject): void {
     this.selectedWorktreeId = registered.selected.worktreeId;
+  }
+
+  private ensurePlan(registered: RegisteredProject): void {
+    const workspace = this.tasks.load(registered);
+    if (
+      workspace.currentPlan === null &&
+      workspace.tasks.some((task) => task.status === "inbox")
+    ) {
+      this.planning.request(registered);
+    }
   }
 
   private async requireSelection(): Promise<RegisteredProject> {
