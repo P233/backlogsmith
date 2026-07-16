@@ -98,6 +98,7 @@ function createService(generator: PlanGenerator) {
     collectContext: async () => ({
       project: { name: "repo", branch: "main", head: "abc123", dirty: false },
       topLevelEntries: ["src", "tests"],
+      trackedPaths: ["README.md", "src/index.ts", "tests/index.test.ts"],
       workingTreeChanges: [],
       recentCommits: ["abc123 Current work"],
       files: [{ path: "README.md", content: "Repo", truncated: false }],
@@ -128,6 +129,27 @@ async function waitForPlanning(
 }
 
 describe("PlanningService", () => {
+  test("does not echo the scheduled transition before asynchronous planning starts", () => {
+    const { service, store } = createService({
+      generate: async () => ({
+        threadId: "thread-1",
+        model: "test-model",
+        output: packageOutput([firstId, secondId]),
+      }),
+    });
+    let published = 0;
+    service.setListener(() => {
+      published += 1;
+    });
+
+    service.request(registered);
+
+    expect(service.getState(worktreeId).status).toBe("scheduled");
+    expect(published).toBe(0);
+    service.stop();
+    store.close();
+  });
+
   test("automatically recompiles the complete Inbox into work packages", async () => {
     let receivedTaskIds: string[] = [];
     const generator: PlanGenerator = {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type {
+  AgentOutcome,
   DispatchRecord,
   DispatchStatus,
   DispatchTransition,
@@ -9,6 +10,7 @@ import type {
   WorktreeContext,
   WorkspaceSnapshot,
 } from "../shared/rpc";
+import { isDispatchRetryable } from "../shared/rpc";
 import type { AppStore } from "./app-store";
 import type { RegisteredProject } from "./project-registry-service";
 import {
@@ -16,6 +18,7 @@ import {
   type RepositoryContextSnapshot,
 } from "./repository-context";
 import { createWorkspaceSnapshot } from "./workspace-snapshot";
+import { isPlanCurrent } from "./plan-eligibility";
 
 const startDispatchSchema = z.object({
   planId: z.string().uuid(),
@@ -33,10 +36,19 @@ export interface DispatchExecution {
   threadId: string;
   turnId: string;
   model: string;
-  completion: Promise<string>;
+  completion: Promise<DispatchCompletion>;
+}
+
+export interface DispatchCompletion {
+  outcome: AgentOutcome;
+  summary: string;
+  validation: string[];
+  risks: string[];
 }
 
 export interface DispatchExecutor {
+  readonly providerId: string;
+  beginShutdown(): void;
   start(input: DispatchExecutorInput): Promise<DispatchExecution>;
   cancel?(threadId: string, turnId: string): Promise<void>;
 }
@@ -48,6 +60,10 @@ export interface DispatchWorktreeManager {
     workPackage: WorkPackage,
     dispatchId: string,
   ): Promise<{ branch: string; registered: RegisteredProject }>;
+  discard(
+    base: RegisteredProject,
+    managed: { branch: string; registered: RegisteredProject },
+  ): Promise<void>;
   evaluate(dispatch: DispatchRecord): Promise<{ detail: string; status: MergeStatus }>;
   finalize(
     dispatch: DispatchRecord,
@@ -88,6 +104,9 @@ function transition(
 export class DispatchService {
   private readonly activeDispatches = new Map<string, DispatchRecord>();
   private readonly activeStarts = new Map<string, Promise<WorkspaceSnapshot>>();
+  private readonly activeObservers = new Set<Promise<void>>();
+  private readonly activeMutations = new Set<Promise<void>>();
+  private readonly activeMerges = new Map<string, Promise<void>>();
   private readonly collectContext: (project: WorktreeContext) => Promise<RepositoryContextSnapshot>;
   private readonly createId: () => string;
   private listener: (() => void) | null = null;
@@ -110,32 +129,39 @@ export class DispatchService {
   }
 
   isActive(): boolean {
-    return this.activeStarts.size > 0 || this.activeDispatches.size > 0;
+    return this.activeStarts.size > 0 ||
+      this.activeDispatches.size > 0 ||
+      this.activeObservers.size > 0 ||
+      this.activeMutations.size > 0;
   }
 
   recoverInterrupted(): number {
     return this.store.interruptActiveDispatches(
       this.now().toISOString(),
-      "The previous BacklogSmith session ended before Codex reported completion",
+      "The previous BacklogSmith session ended before the coding agent reported completion",
     );
   }
 
-  async prepareForShutdown(): Promise<void> {
+  async prepareForShutdown(stopExecutor: () => Promise<void>): Promise<void> {
     this.shuttingDown = true;
-    await Promise.allSettled(this.activeStarts.values());
-    for (const active of this.activeDispatches.values()) {
-      this.store.updateDispatch({
-        ...transition(
-          active,
-          "interrupted",
-          this.now().toISOString(),
-          "backlogsmith",
-          "BacklogSmith closed before Codex reported completion",
-        ),
-        error: "BacklogSmith closed before Codex reported completion",
-      });
+    this.executor.beginShutdown();
+    let stopError: unknown;
+    try {
+      await stopExecutor();
+    } catch (error) {
+      stopError = error;
+    } finally {
+      await Promise.allSettled([...this.activeStarts.values()]);
+      this.store.interruptActiveDispatches(
+        this.now().toISOString(),
+        "BacklogSmith closed before the coding agent reported completion",
+      );
+      await Promise.allSettled([...this.activeObservers, ...this.activeMutations]);
+      this.activeDispatches.clear();
     }
-    this.activeDispatches.clear();
+    if (stopError) {
+      throw stopError;
+    }
   }
 
   async start(registered: RegisteredProject, input: unknown): Promise<WorkspaceSnapshot> {
@@ -158,7 +184,7 @@ export class DispatchService {
     const { dispatchId } = dispatchMutationSchema.parse(input);
     const active = this.activeDispatches.get(dispatchId);
     if (!active || active.status !== "running") {
-      throw new Error("The selected Codex dispatch is not running");
+      throw new Error("The selected coding-agent dispatch is not running");
     }
     if (!active.threadId || !active.turnId || !this.executor.cancel) {
       throw new Error("The active coding agent does not support cancellation");
@@ -176,6 +202,10 @@ export class DispatchService {
     try {
       await this.executor.cancel(active.threadId, active.turnId);
     } catch (error) {
+      const latest = this.store.getDispatch(dispatchId);
+      if (latest && latest.status !== "cancelling") {
+        return;
+      }
       const detail = `Cancellation request failed: ${errorMessage(error).slice(0, 2_000)}`;
       const running = transition(
         cancelling,
@@ -192,7 +222,25 @@ export class DispatchService {
   }
 
   async merge(input: unknown): Promise<void> {
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
     const { dispatchId } = dispatchMutationSchema.parse(input);
+    if (this.activeMerges.has(dispatchId)) {
+      throw new Error("The selected dispatch is already being merged");
+    }
+    const operation = this.executeMerge(dispatchId);
+    this.activeMerges.set(dispatchId, operation);
+    this.activeMutations.add(operation);
+    try {
+      await operation;
+    } finally {
+      this.activeMutations.delete(operation);
+      this.activeMerges.delete(dispatchId);
+    }
+  }
+
+  private async executeMerge(dispatchId: string): Promise<void> {
     const dispatch = this.store.getDispatch(dispatchId);
     if (!dispatch) {
       throw new Error("The selected dispatch no longer exists");
@@ -221,6 +269,9 @@ export class DispatchService {
     if (!stored) {
       throw new Error("The selected plan no longer exists in this base worktree");
     }
+    if (!isPlanCurrent(stored.plan, this.store.listTasks(project.repositoryId), project)) {
+      throw new Error("The Inbox or base worktree changed after this plan was generated");
+    }
     const workPackage = stored.plan.packages.find((item) => item.id === packageId);
     if (!workPackage) {
       throw new Error("The selected work package no longer exists");
@@ -240,9 +291,7 @@ export class DispatchService {
         .some((dispatch) =>
           dispatch.planId === planId &&
           dispatch.packageId === packageId &&
-          dispatch.status !== "failed" &&
-          dispatch.status !== "cancelled" &&
-          dispatch.status !== "interrupted"
+          !isDispatchRetryable(dispatch)
         )
     ) {
       throw new Error("This work package has already been dispatched");
@@ -252,6 +301,9 @@ export class DispatchService {
       throw new Error(
         "The repository context changed after this plan was generated; wait for a fresh plan",
       );
+    }
+    if (!isPlanCurrent(stored.plan, this.store.listTasks(project.repositoryId), project)) {
+      throw new Error("The Inbox changed while this dispatch was being prepared");
     }
     if (this.shuttingDown) {
       throw new Error("BacklogSmith is shutting down");
@@ -265,11 +317,14 @@ export class DispatchService {
       dispatchId,
     );
     if (this.shuttingDown) {
+      await this.worktrees.discard(registered, managed);
       throw new Error("BacklogSmith is shutting down");
     }
     const timestamp = this.now().toISOString();
     const starting: DispatchRecord = {
+      schemaVersion: 1,
       id: dispatchId,
+      providerId: this.executor.providerId,
       repositoryId: project.repositoryId,
       baseWorktreeId: project.worktreeId,
       worktreeId: managed.registered.selected.worktreeId,
@@ -290,7 +345,10 @@ export class DispatchService {
       turnId: null,
       model: null,
       status: "starting",
+      agentOutcome: null,
       finalResponse: null,
+      validation: [],
+      risks: [],
       error: null,
       mergeStatus: "unavailable",
       mergeDetail: "The coding task has not completed",
@@ -316,13 +374,16 @@ export class DispatchService {
         workPackage,
       });
     } catch (error) {
+      const interrupted = this.shuttingDown;
       const failed = {
         ...transition(
           starting,
-          "failed",
+          interrupted ? "interrupted" : "failed",
           this.now().toISOString(),
-          "codex",
-          "Codex rejected the dispatch before the turn started",
+          interrupted ? "backlogsmith" : "agent",
+          interrupted
+            ? "BacklogSmith closed while the coding-agent turn was starting"
+            : "The coding agent rejected the dispatch before the turn started",
         ),
         error: errorMessage(error).slice(0, 4_000),
       };
@@ -331,18 +392,13 @@ export class DispatchService {
       this.publish();
       throw error;
     }
-    if (this.shuttingDown) {
-      void execution.completion.catch(() => undefined);
-      throw new Error("BacklogSmith is shutting down");
-    }
-
     const running: DispatchRecord = {
       ...transition(
         starting,
         "running",
         this.now().toISOString(),
-        "codex",
-        "Codex started the managed worktree turn",
+        "agent",
+        "The coding agent started the managed worktree turn",
       ),
       threadId: execution.threadId,
       turnId: execution.turnId,
@@ -350,35 +406,56 @@ export class DispatchService {
     };
     this.store.updateDispatch(running);
     this.activeDispatches.set(running.id, running);
-    void this.observeCompletion(running, execution.completion).catch((error: unknown) => {
+    const observation = this.observeCompletion(running, execution.completion).catch((error: unknown) => {
       console.error("Failed to record Codex dispatch completion", error);
     });
+    this.activeObservers.add(observation);
+    void observation.finally(() => this.activeObservers.delete(observation));
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
     return createWorkspaceSnapshot(this.store, managed.registered.project, project);
   }
 
   private async observeCompletion(
     dispatch: DispatchRecord,
-    completion: Promise<string>,
+    completion: Promise<DispatchCompletion>,
   ): Promise<void> {
     try {
       const response = await completion;
       if (!this.shuttingDown) {
         const current = this.currentDispatch(dispatch);
         const wasCancelled = current.status === "cancelling";
+        const resultStatus = wasCancelled
+          ? "cancelled"
+          : response.outcome === "succeeded"
+            ? "completed"
+            : response.outcome;
         let completed: DispatchRecord = {
           ...transition(
             current,
-            wasCancelled ? "cancelled" : "completed",
+            resultStatus,
             this.now().toISOString(),
-            "codex",
+            "agent",
             wasCancelled
-              ? "Codex ended the turn after cancellation"
-              : "Codex completed the approved work package",
+              ? "The coding agent ended the turn after cancellation"
+              : response.outcome === "succeeded"
+                ? "The coding agent completed the approved work package"
+                : `The coding agent reported a ${response.outcome} outcome`,
           ),
-          finalResponse: wasCancelled ? null : response.slice(0, 100_000),
-          error: null,
+          agentOutcome: wasCancelled ? null : response.outcome,
+          finalResponse: wasCancelled ? null : response.summary.slice(0, 8_000),
+          validation: wasCancelled
+            ? []
+            : response.validation.map((item) => item.slice(0, 1_000)).slice(0, 20),
+          risks: wasCancelled
+            ? []
+            : response.risks.map((item) => item.slice(0, 1_000)).slice(0, 20),
+          error: !wasCancelled && response.outcome === "failed"
+            ? response.summary.slice(0, 4_000)
+            : null,
         };
-        if (!wasCancelled) {
+        if (!wasCancelled && response.outcome === "succeeded") {
           const stored = this.store.getPlan(completed.planId, completed.baseWorktreeId);
           const workPackage = stored?.plan.packages.find(
             (item) => item.id === completed.packageId,
@@ -399,6 +476,14 @@ export class DispatchService {
             mergeStatus: merge.status,
             mergeDetail: merge.detail,
           };
+        } else if (!wasCancelled) {
+          completed = {
+            ...completed,
+            mergeStatus: "blocked",
+            mergeDetail: response.outcome === "blocked"
+              ? "The coding agent reported blockers; no commit was created"
+              : "The coding agent reported failure; no commit was created",
+          };
         }
         this.store.updateDispatch(completed);
       }
@@ -411,8 +496,10 @@ export class DispatchService {
             current,
             wasCancelled ? "cancelled" : "failed",
             this.now().toISOString(),
-            "codex",
-            wasCancelled ? "Codex interrupted the turn" : "Codex reported a failed turn",
+            "agent",
+            wasCancelled
+              ? "The coding agent interrupted the turn"
+              : "The coding agent reported a failed turn",
           ),
           error: wasCancelled ? null : errorMessage(error).slice(0, 4_000),
         });

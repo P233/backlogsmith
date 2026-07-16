@@ -106,6 +106,7 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
 
 const mainWindow = new BrowserWindow({
   title: "BacklogSmith",
+  titleBarStyle: "hiddenInset",
   url: await getMainViewUrl(),
   rpc,
   frame: {
@@ -124,11 +125,6 @@ applicationService.setListener((snapshot) => {
 });
 dispatchService.setListener(() => applicationService.publishCurrent());
 
-mainWindow.webview.on("dom-ready", () => {
-  mainWindow.webview.rpc?.send.validationUpdated(validationService.getSnapshot());
-  mainWindow.webview.rpc?.send.applicationUpdated(applicationService.getSnapshot());
-});
-
 let isClosing = false;
 mainWindow.on("close", () => {
   if (isClosing) {
@@ -136,7 +132,7 @@ mainWindow.on("close", () => {
   }
   isClosing = true;
   planningService.stop();
-  void dispatchService.prepareForShutdown().then(() => appServer.stop()).finally(() => {
+  void dispatchService.prepareForShutdown(() => appServer.stop()).finally(() => {
     store.close();
     Utils.quit();
   });

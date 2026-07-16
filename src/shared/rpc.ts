@@ -109,6 +109,7 @@ export interface WorkPackage {
 }
 
 export interface PlanRecord {
+  schemaVersion: 1;
   id: string;
   repositoryId: string;
   worktreeId: string;
@@ -131,10 +132,12 @@ export type DispatchStatus =
   | "cancelling"
   | "cancelled"
   | "completed"
+  | "blocked"
   | "failed"
   | "interrupted";
 
 export type MergeStatus = "unavailable" | "ready" | "blocked" | "merged";
+export type AgentOutcome = "succeeded" | "blocked" | "failed";
 
 export interface DispatchItem {
   planItemIndex: number;
@@ -146,12 +149,14 @@ export interface DispatchItem {
 export interface DispatchTransition {
   status: DispatchStatus;
   at: string;
-  initiator: "user" | "codex" | "backlogsmith" | "recovery";
+  initiator: "user" | "agent" | "codex" | "backlogsmith" | "recovery";
   detail: string | null;
 }
 
 export interface DispatchRecord {
+  schemaVersion: 1;
   id: string;
+  providerId: string;
   repositoryId: string;
   baseWorktreeId: string;
   worktreeId: string;
@@ -167,7 +172,10 @@ export interface DispatchRecord {
   turnId: string | null;
   model: string | null;
   status: DispatchStatus;
+  agentOutcome: AgentOutcome | null;
   finalResponse: string | null;
+  validation: string[];
+  risks: string[];
   error: string | null;
   mergeStatus: MergeStatus;
   mergeDetail: string;
@@ -176,6 +184,22 @@ export interface DispatchRecord {
   transitions: DispatchTransition[];
   createdAt: string;
   updatedAt: string;
+}
+
+export function isDispatchRetryable(
+  dispatch: Pick<DispatchRecord, "status" | "mergeStatus" | "mergedAt">,
+): boolean {
+  if (
+    dispatch.status === "failed" ||
+    dispatch.status === "blocked" ||
+    dispatch.status === "cancelled" ||
+    dispatch.status === "interrupted"
+  ) {
+    return true;
+  }
+  return dispatch.status === "completed" &&
+    dispatch.mergeStatus === "blocked" &&
+    dispatch.mergedAt === null;
 }
 
 export type PlanningStatus = "idle" | "scheduled" | "running" | "failed";
@@ -192,7 +216,6 @@ export interface WorkspaceSnapshot {
   project: WorktreeContext;
   tasks: TaskItem[];
   currentPlan: PlanRecord | null;
-  plans: PlanRecord[];
   dispatches: DispatchRecord[];
 }
 

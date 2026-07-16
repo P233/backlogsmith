@@ -24,6 +24,90 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 describe("ManagedWorktreeService", () => {
+  test("forgets a removed worktree even when deleting its branch fails", async () => {
+    const store = new AppStore(":memory:");
+    const repositoryId = "94bed121-3498-477e-bfa2-6842da2dd459";
+    const baseWorktreeId = "ee81d076-8b94-48c1-87a7-ff1b49406799";
+    const managedWorktreeId = "f7be3e36-bf0b-4ee5-99a0-a9351d11645a";
+    const project = {
+      repository: {
+        id: repositoryId,
+        name: "repo",
+        commonDirectory: "/repo/.git",
+        originUrl: null,
+        createdAt: "2026-07-16T12:00:00.000Z",
+        updatedAt: "2026-07-16T12:00:00.000Z",
+      },
+      worktrees: [
+        {
+          id: baseWorktreeId,
+          repositoryId,
+          root: "/repo",
+          gitDirectory: "/repo/.git",
+          branch: "main",
+          head: "abc123",
+          dirty: false,
+          state: "available" as const,
+          isMain: true,
+          lastSeenAt: "2026-07-16T12:00:00.000Z",
+        },
+        {
+          id: managedWorktreeId,
+          repositoryId,
+          root: "/managed/package",
+          gitDirectory: "/repo/.git/worktrees/package",
+          branch: "backlogsmith/package",
+          head: "def456",
+          dirty: false,
+          state: "available" as const,
+          isMain: false,
+          lastSeenAt: "2026-07-16T12:00:00.000Z",
+        },
+      ],
+    };
+    store.saveProject(project);
+    const registry = new ProjectRegistryService(store);
+    const manager = new ManagedWorktreeService(registry, "/unused", {
+      runGit: async (_cwd, args) => {
+        if (args[0] === "branch") {
+          throw new Error("branch deletion failed");
+        }
+        return { stdout: "", stderr: "" };
+      },
+    });
+    const base = {
+      project,
+      selected: {
+        repositoryId,
+        worktreeId: baseWorktreeId,
+        root: "/repo",
+        name: "repo",
+        branch: "main",
+        head: "abc123",
+        dirty: false,
+      },
+    };
+    const managed = {
+      branch: "backlogsmith/package",
+      registered: {
+        project,
+        selected: {
+          repositoryId,
+          worktreeId: managedWorktreeId,
+          root: "/managed/package",
+          name: "repo",
+          branch: "backlogsmith/package",
+          head: "def456",
+          dirty: false,
+        },
+      },
+    };
+
+    await expect(manager.discard(base, managed)).rejects.toThrow("branch deletion failed");
+    expect(registry.read(managedWorktreeId)).toBeNull();
+    store.close();
+  });
+
   test("creates parallel package worktrees and merges both clean commits", async () => {
     const baseRoot = await mkdtemp(join(tmpdir(), "backlogsmith-managed-base-"));
     const managedRoot = await mkdtemp(join(tmpdir(), "backlogsmith-managed-roots-"));
@@ -79,6 +163,7 @@ describe("ManagedWorktreeService", () => {
         }],
       };
       const plan: PlanRecord = {
+        schemaVersion: 1,
         id: "48f60b2f-0535-49aa-805d-171e9863be27",
         repositoryId: base.selected.repositoryId,
         worktreeId: base.selected.worktreeId,
@@ -110,7 +195,9 @@ describe("ManagedWorktreeService", () => {
       await writeFile(join(otherManagedPath, "other.txt"), "after\n", "utf8");
 
       const dispatch: DispatchRecord = {
+        schemaVersion: 1,
         id: dispatchId,
+        providerId: "codex",
         repositoryId: base.selected.repositoryId,
         baseWorktreeId: base.selected.worktreeId,
         worktreeId: managed.registered.selected.worktreeId,
@@ -126,7 +213,10 @@ describe("ManagedWorktreeService", () => {
         turnId: "turn-1",
         model: "test-model",
         status: "completed",
+        agentOutcome: "succeeded",
         finalResponse: "Done",
+        validation: ["Tests passed"],
+        risks: [],
         error: null,
         mergeStatus: "unavailable",
         mergeDetail: "Checking",
@@ -156,6 +246,7 @@ describe("ManagedWorktreeService", () => {
 
       const firstMergeCommit = await manager.merge(dispatch);
       expect(firstMergeCommit).not.toBe(plan.repositoryHead);
+      await expect(manager.merge(dispatch)).resolves.toBe(firstMergeCommit);
       await expect(manager.evaluate(otherDispatch)).resolves.toEqual({
         status: "ready",
         detail: "Base advanced; merge will revalidate conflicts",

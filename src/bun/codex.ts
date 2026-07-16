@@ -303,6 +303,7 @@ export class CodexAppServerClient {
     command: string,
     cwd: string,
     prompt: string,
+    outputSchema?: Record<string, unknown>,
   ): Promise<StartedWorkspaceTurnResult> {
     await this.requireChatgpt(command, "dispatching tasks");
     return await this.startTurn({
@@ -311,6 +312,7 @@ export class CodexAppServerClient {
       developerInstructions:
         "The BacklogSmith user explicitly approved this dispatch into a managed worktree. Work only inside the provided worktree, preserve unrelated changes, execute only the supplied work package, run proportionate verification, leave the validated changes uncommitted for BacklogSmith to finalize, and never commit, push, or merge.",
       ephemeral: false,
+      outputSchema,
       prompt,
       sandbox: "workspace-write",
       timeoutMs: WORKSPACE_TURN_TIMEOUT_MS,

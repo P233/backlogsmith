@@ -67,4 +67,36 @@ describe("ProjectRegistryService", () => {
     expect(ids).toEqual([]);
     store.close();
   });
+
+  test("assigns a new ID when a worktree path is recreated with a new Git identity", async () => {
+    const store = new AppStore(":memory:");
+    const recreatedWorktreeId = "a4ad45e0-cbb9-434b-a172-a6449a1e37b8";
+    const ids = [repositoryId, mainWorktreeId, linkedWorktreeId, recreatedWorktreeId];
+    let current = inspection();
+    const service = new ProjectRegistryService(store, {
+      createId: () => ids.shift() ?? "unexpected-id",
+      inspect: async () => current,
+      now: () => new Date("2026-07-15T12:00:00.000Z"),
+    });
+    await service.register("/repo-feature");
+    current = {
+      ...inspection(),
+      worktrees: inspection().worktrees.map((worktree) =>
+        worktree.root === "/repo-feature"
+          ? {
+              ...worktree,
+              gitDirectory: "/repo/.git/worktrees/repo-feature-recreated",
+              branch: "feature-recreated",
+            }
+          : worktree
+      ),
+    };
+
+    const recreated = await service.register("/repo-feature");
+    expect(recreated.selected.worktreeId).toBe(recreatedWorktreeId);
+    expect(recreated.project.worktrees).toContainEqual(
+      expect.objectContaining({ id: linkedWorktreeId, state: "missing" }),
+    );
+    store.close();
+  });
 });

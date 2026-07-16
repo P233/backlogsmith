@@ -10,6 +10,12 @@ import type {
   WorktreeRecord,
   WorktreeState,
 } from "../shared/rpc";
+import {
+  parseStoredDispatch,
+  parseStoredPlan,
+  parseStoredRepositoryContext,
+} from "./persisted-records";
+import type { RepositoryContextSnapshot } from "./repository-context";
 
 interface ValidationRunRow {
   snapshot_json: string;
@@ -71,7 +77,7 @@ interface ColumnRow {
 
 export interface StoredPlan {
   plan: PlanRecord;
-  context: unknown;
+  context: RepositoryContextSnapshot;
 }
 
 function mapRepository(row: RepositoryRow): RepositoryRecord {
@@ -112,8 +118,7 @@ function mapTask(row: TaskRow): TaskItem {
 }
 
 function mapPlan(row: PlanRow): PlanRecord {
-  const plan = JSON.parse(row.plan_json) as PlanRecord & { projectPath?: string };
-  delete plan.projectPath;
+  const plan = parseStoredPlan(row.plan_json);
   return {
     ...plan,
     repositoryId: row.repository_id,
@@ -126,16 +131,12 @@ function mapDispatch(row: DispatchRow): DispatchRecord | null {
   if (!row.repository_id || !row.worktree_id) {
     return null;
   }
-  const dispatch = JSON.parse(row.dispatch_json) as DispatchRecord & {
-    projectPath?: string;
-  };
-  delete dispatch.projectPath;
+  const dispatch = parseStoredDispatch(row.dispatch_json);
   return {
     ...dispatch,
     repositoryId: row.repository_id,
     worktreeId: row.worktree_id,
     worktreePath: row.project_path,
-    transitions: Array.isArray(dispatch.transitions) ? dispatch.transitions : [],
   };
 }
 
@@ -197,9 +198,15 @@ export class AppStore {
       )
       .all()
       .map(mapWorktree);
+    const worktreesByRepository = new Map<string, WorktreeRecord[]>();
+    for (const worktree of worktrees) {
+      const grouped = worktreesByRepository.get(worktree.repositoryId) ?? [];
+      grouped.push(worktree);
+      worktreesByRepository.set(worktree.repositoryId, grouped);
+    }
     return repositories.map((row) => ({
       repository: mapRepository(row),
-      worktrees: worktrees.filter((worktree) => worktree.repositoryId === row.id),
+      worktrees: worktreesByRepository.get(row.id) ?? [],
     }));
   }
 
@@ -241,6 +248,12 @@ export class AppStore {
       )
       .get(worktreeId);
     return row ? mapWorktree(row) : null;
+  }
+
+  deleteWorktreeByRoot(repositoryId: string, root: string): boolean {
+    return this.database
+      .query("DELETE FROM worktrees WHERE repository_id = ? AND root_path = ?")
+      .run(repositoryId, root).changes > 0;
   }
 
   saveProject(project: ProjectRecord): void {
@@ -400,7 +413,7 @@ export class AppStore {
     return row
       ? {
           plan: mapPlan(row),
-          context: JSON.parse(row.context_json) as unknown,
+          context: parseStoredRepositoryContext(row.context_json),
         }
       : null;
   }
@@ -689,6 +702,51 @@ export class AppStore {
     }
   }
 
+  private migrateBlockedDispatchStatus(): void {
+    if (this.hasMigration(8)) {
+      return;
+    }
+    this.database.exec("BEGIN IMMEDIATE;");
+    try {
+      this.database.exec(`
+        CREATE TABLE dispatches_v8 (
+          id TEXT PRIMARY KEY,
+          project_path TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (
+            status IN (
+              'starting', 'running', 'cancelling', 'cancelled', 'completed', 'blocked',
+              'failed', 'interrupted'
+            )
+          ),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          dispatch_json TEXT NOT NULL,
+          repository_id TEXT REFERENCES repositories(id),
+          worktree_id TEXT REFERENCES worktrees(id)
+        );
+        INSERT INTO dispatches_v8 (
+          id, project_path, status, created_at, updated_at, dispatch_json,
+          repository_id, worktree_id
+        )
+        SELECT id, project_path, status, created_at, updated_at, dispatch_json,
+               repository_id, worktree_id
+        FROM dispatches;
+        DROP TABLE dispatches;
+        ALTER TABLE dispatches_v8 RENAME TO dispatches;
+        CREATE INDEX dispatches_project_created_idx
+        ON dispatches (project_path, created_at DESC);
+        CREATE INDEX dispatches_worktree_created_idx
+        ON dispatches (worktree_id, created_at DESC);
+        INSERT INTO schema_migrations (version, applied_at)
+        VALUES (8, CURRENT_TIMESTAMP);
+        COMMIT;
+      `);
+    } catch (error) {
+      this.database.exec("ROLLBACK;");
+      throw error;
+    }
+  }
+
   private migrate(): void {
     this.database.exec(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -806,5 +864,6 @@ export class AppStore {
     `);
     this.migrateDispatchStatuses();
     this.migrateTaskContentAndResetDerivedData();
+    this.migrateBlockedDispatchStatus();
   }
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { AppStore } from "../src/bun/app-store";
 import {
   DispatchService,
+  type DispatchCompletion,
   type DispatchExecution,
   type DispatchExecutor,
   type DispatchWorktreeManager,
@@ -31,6 +32,7 @@ const project: WorktreeContext = {
 const context: RepositoryContextSnapshot = {
   project: { name: "repo", branch: "main", head: "abc123", dirty: false },
   topLevelEntries: ["src", "tests"],
+  trackedPaths: ["src/main.ts", "tests/main.test.ts"],
   workingTreeChanges: [],
   recentCommits: ["abc123 Current work"],
   files: [{ path: "README.md", content: "Repo", truncated: false }],
@@ -57,7 +59,12 @@ function workPackage(id: string, sourceTaskId: string): WorkPackage {
   };
 }
 
+function succeeded(summary = "Implemented the package."): DispatchCompletion {
+  return { outcome: "succeeded", summary, validation: ["Tests passed"], risks: [] };
+}
+
 const plan: PlanRecord = {
+  schemaVersion: 1,
   id: planId,
   repositoryId,
   worktreeId: baseWorktreeId,
@@ -106,7 +113,15 @@ const registered: RegisteredProject = {
   selected: project,
 };
 
-function createService(executor: DispatchExecutor, currentContext = context) {
+function createService(
+  executor: DispatchExecutor,
+  currentContext = context,
+  beforeCreate: (() => Promise<void>) | null = null,
+  finalizeResult: { status: "ready" | "blocked"; detail: string } = {
+    status: "ready",
+    detail: "Ready to merge",
+  },
+) {
   const store = new AppStore(":memory:");
   store.saveProject(registered.project);
   for (const source of plan.sourceTasks) {
@@ -121,8 +136,11 @@ function createService(executor: DispatchExecutor, currentContext = context) {
   }
   store.recordPlan(plan, context, "planning-thread");
   const dispatchIds = [firstDispatchId, secondDispatchId];
+  let finalizeCalls = 0;
+  let discardCalls = 0;
   const worktrees: DispatchWorktreeManager = {
     create: async (_base, _plan, item) => {
+      await beforeCreate?.();
       const isFirst = item.id === "recovery";
       const id = isFirst ? managedAId : managedBId;
       const root = isFirst ? "/managed/recovery" : "/managed/status";
@@ -160,8 +178,14 @@ function createService(executor: DispatchExecutor, currentContext = context) {
         },
       };
     },
+    discard: async () => {
+      discardCalls += 1;
+    },
     evaluate: async () => ({ status: "ready", detail: "Ready to merge" }),
-    finalize: async () => ({ status: "ready", detail: "Ready to merge" }),
+    finalize: async () => {
+      finalizeCalls += 1;
+      return finalizeResult;
+    },
     merge: async () => "merge123",
   };
   const service = new DispatchService(store, executor, worktrees, {
@@ -169,17 +193,24 @@ function createService(executor: DispatchExecutor, currentContext = context) {
     createId: () => dispatchIds.shift() ?? crypto.randomUUID(),
     now: () => new Date("2026-07-15T15:00:00.000Z"),
   });
-  return { service, store };
+  return {
+    service,
+    store,
+    getDiscardCalls: () => discardCalls,
+    getFinalizeCalls: () => finalizeCalls,
+  };
 }
 
 describe("DispatchService", () => {
   test("runs a package in a managed worktree and publishes merge readiness", async () => {
-    let finish!: (response: string) => void;
-    const completion = new Promise<string>((resolve) => {
+    let finish!: (response: DispatchCompletion) => void;
+    const completion = new Promise<DispatchCompletion>((resolve) => {
       finish = resolve;
     });
     let receivedRoot = "";
     const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
       start: async (input): Promise<DispatchExecution> => {
         receivedRoot = input.project.root;
         expect(input.workPackage.id).toBe("recovery");
@@ -210,23 +241,30 @@ describe("DispatchService", () => {
       status: "running",
     });
 
-    finish("Implemented and committed the package.");
+    finish(succeeded("Implemented and validated the package."));
     await ready;
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "completed",
       mergeStatus: "ready",
-      finalResponse: "Implemented and committed the package.",
+      agentOutcome: "succeeded",
+      finalResponse: "Implemented and validated the package.",
+      validation: ["Tests passed"],
     });
     store.close();
   });
 
   test("allows independent packages to run in parallel but rejects a duplicate", async () => {
+    const rejectCompletions: Array<(error: Error) => void> = [];
     const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
       start: async () => ({
         threadId: crypto.randomUUID(),
         turnId: crypto.randomUUID(),
         model: "test-model",
-        completion: new Promise<string>(() => undefined),
+        completion: new Promise<DispatchCompletion>((_resolve, reject) => {
+          rejectCompletions.push(reject);
+        }),
       }),
     };
     const { service, store } = createService(executor);
@@ -236,16 +274,23 @@ describe("DispatchService", () => {
       service.start(registered, { planId, packageId: "recovery" }),
     ).rejects.toThrow("already been dispatched");
     expect(store.listActiveDispatches()).toHaveLength(2);
-    await service.prepareForShutdown();
+    await service.prepareForShutdown(async () => {
+      for (const reject of rejectCompletions) {
+        reject(new Error("App Server stopped"));
+      }
+    });
+    expect(store.listActiveDispatches()).toEqual([]);
     store.close();
   });
 
   test("records cancellation without reporting completion", async () => {
     let interrupt!: (error: Error) => void;
-    const completion = new Promise<string>((_resolve, reject) => {
+    const completion = new Promise<DispatchCompletion>((_resolve, reject) => {
       interrupt = reject;
     });
     const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
       start: async () => ({
         threadId: "thread-1",
         turnId: "turn-1",
@@ -276,9 +321,48 @@ describe("DispatchService", () => {
     store.close();
   });
 
+  test("does not revive a terminal dispatch when cancellation reports a late error", async () => {
+    let interrupt!: (error: Error) => void;
+    const completion = new Promise<DispatchCompletion>((_resolve, reject) => {
+      interrupt = reject;
+    });
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion,
+      }),
+      cancel: async () => {
+        interrupt(new Error("The turn was interrupted"));
+        await Promise.resolve();
+        throw new Error("The interrupt response was lost");
+      },
+    };
+    const { service, store } = createService(executor);
+    const cancelled = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.status === "cancelled") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { planId, packageId: "recovery" });
+    await expect(service.cancel({ dispatchId: firstDispatchId })).resolves.toBeUndefined();
+    await cancelled;
+    expect(store.getDispatch(firstDispatchId)?.status).toBe("cancelled");
+    expect(service.isActive()).toBeFalse();
+    store.close();
+  });
+
   test("rejects a stale plan before creating a managed worktree", async () => {
     let starts = 0;
     const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
       start: async () => {
         starts += 1;
         throw new Error("should not start");
@@ -296,8 +380,149 @@ describe("DispatchService", () => {
     store.close();
   });
 
+  test("rejects a plan when the Inbox changes even if Git context is unchanged", async () => {
+    let starts = 0;
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        starts += 1;
+        throw new Error("should not start");
+      },
+    };
+    const { service, store } = createService(executor);
+    store.createTask({
+      id: "f25e4ba0-a24c-4693-8259-d0dc0f77ed4e",
+      repositoryId,
+      content: "A newly submitted requirement",
+      status: "inbox",
+      createdAt: "2026-07-15T15:00:00.000Z",
+      updatedAt: "2026-07-15T15:00:00.000Z",
+    }, "/repo");
+
+    await expect(
+      service.start(registered, { planId, packageId: "recovery" }),
+    ).rejects.toThrow("Inbox or base worktree changed");
+    expect(starts).toBe(0);
+    expect(store.listRepositoryDispatches(repositoryId)).toEqual([]);
+    store.close();
+  });
+
+  test("does not finalize changes when the coding agent reports a blocker", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve({
+          outcome: "blocked",
+          summary: "A required signing credential is unavailable.",
+          validation: ["Unit tests passed"],
+          risks: ["Signing remains unverified"],
+        }),
+      }),
+    };
+    const { service, store, getFinalizeCalls } = createService(executor);
+    const blocked = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.status === "blocked") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { planId, packageId: "recovery" });
+    await blocked;
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "blocked",
+      agentOutcome: "blocked",
+      mergeStatus: "blocked",
+      finalResponse: "A required signing credential is unavailable.",
+    });
+    expect(getFinalizeCalls()).toBe(0);
+    store.close();
+  });
+
+  test("allows retry when a successful agent turn cannot produce a mergeable commit", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: crypto.randomUUID(),
+        turnId: crypto.randomUUID(),
+        model: "test-model",
+        completion: Promise.resolve(succeeded()),
+      }),
+    };
+    const { service, store } = createService(
+      executor,
+      context,
+      null,
+      { status: "blocked", detail: "The commit hook rejected the package commit" },
+    );
+    const firstBlocked = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const first = store.getDispatch(firstDispatchId);
+        if (first?.status === "completed" && first.mergeStatus === "blocked") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { planId, packageId: "recovery" });
+    await firstBlocked;
+    await expect(
+      service.start(registered, { planId, packageId: "recovery" }),
+    ).resolves.toBeDefined();
+    expect(store.listRepositoryDispatches(repositoryId)).toHaveLength(2);
+    store.close();
+  });
+
+  test("discards a worktree created while shutdown is in progress", async () => {
+    let releaseCreate!: () => void;
+    let signalCreateStarted!: () => void;
+    const createStarted = new Promise<void>((resolve) => {
+      signalCreateStarted = resolve;
+    });
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("should not start");
+      },
+    };
+    const { service, store, getDiscardCalls } = createService(
+      executor,
+      context,
+      async () => {
+        signalCreateStarted();
+        await createGate;
+      },
+    );
+
+    const starting = service
+      .start(registered, { planId, packageId: "recovery" })
+      .catch((error: unknown) => error);
+    await createStarted;
+    const shutdown = service.prepareForShutdown(async () => undefined);
+    releaseCreate();
+
+    expect(await starting).toBeInstanceOf(Error);
+    await shutdown;
+    expect(getDiscardCalls()).toBe(1);
+    expect(store.listRepositoryDispatches(repositoryId)).toEqual([]);
+    store.close();
+  });
+
   test("persists a failed Codex start after creating the worktree", async () => {
     const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
       start: async () => {
         throw new Error("Codex authentication is unavailable");
       },
@@ -315,11 +540,13 @@ describe("DispatchService", () => {
 
   test("merges a completed package and completes only fully covered inputs", async () => {
     const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
       start: async () => ({
         threadId: "thread-1",
         turnId: "turn-1",
         model: "test-model",
-        completion: Promise.resolve("Done"),
+        completion: Promise.resolve(succeeded("Done")),
       }),
     };
     const { service, store } = createService(executor);

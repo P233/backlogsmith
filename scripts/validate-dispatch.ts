@@ -49,6 +49,7 @@ try {
   const context = await collectRepositoryContext(project);
   const sourceTaskId = crypto.randomUUID();
   const plan: PlanRecord = {
+    schemaVersion: 1,
     id: crypto.randomUUID(),
     repositoryId: project.repositoryId,
     worktreeId: project.worktreeId,
@@ -59,7 +60,7 @@ try {
     summary: "Prove that an approved package is committed in an isolated worktree.",
     sourceTasks: [{
       id: sourceTaskId,
-      content: "Replace the validation marker and commit it in an isolated worktree.",
+      content: "Replace the validation marker in an isolated worktree for BacklogSmith to commit.",
       updatedAt: new Date().toISOString(),
     }],
     contextFiles: [],
@@ -162,7 +163,7 @@ try {
     packageCommit: managedHead,
     mergeCommit: baseHeadAfterMerge,
   }, null, 2));
-  await service.prepareForShutdown();
+  await service.prepareForShutdown(() => client.stop());
 } finally {
   if (managedPath) {
     await run(["git", "-C", repositoryPath, "worktree", "remove", "--force", managedPath])

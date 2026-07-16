@@ -109,7 +109,9 @@ describe("AppStore", () => {
     const store = new AppStore(":memory:");
     store.saveProject(project());
     const dispatch: DispatchRecord = {
+      schemaVersion: 1,
       id: "d4978442-f4bd-43ad-8db2-69784a84990f",
+      providerId: "codex",
       repositoryId,
       baseWorktreeId: worktreeId,
       worktreeId,
@@ -125,7 +127,10 @@ describe("AppStore", () => {
       turnId: "turn-1",
       model: "test-model",
       status: "running",
+      agentOutcome: null,
       finalResponse: null,
+      validation: [],
+      risks: [],
       error: null,
       mergeStatus: "unavailable",
       mergeDetail: "The coding task has not completed",

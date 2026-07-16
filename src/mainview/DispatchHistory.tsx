@@ -6,6 +6,7 @@ const statusLabels: Record<DispatchStatus, string> = {
   cancelling: "Cancelling",
   cancelled: "Cancelled",
   completed: "Completed",
+  blocked: "Blocked",
   failed: "Failed",
   interrupted: "Interrupted",
 };
@@ -28,14 +29,11 @@ export function DispatchHistory({
   onOpenThread,
 }: DispatchHistoryProps) {
   return (
-    <section className="bs-dispatches" aria-labelledby="dispatches-heading">
-      <header className="bs-dispatches__header">
-        <div>
-          <span className="bs-section-label">Codex activity</span>
-          <h2 id="dispatches-heading">Dispatch history</h2>
-        </div>
-        <span className="bs-count">{dispatches.length}</span>
-      </header>
+    <details className="bs-dispatches">
+      <summary className="bs-dispatches__header">
+        <strong>Agent activity</strong>
+        <span>{dispatches.length} runs</span>
+      </summary>
       <div className="bs-dispatch-list">
         {dispatches.map((dispatch) => (
           <article
@@ -73,6 +71,10 @@ export function DispatchHistory({
               <div>
                 <dt>Thread</dt>
                 <dd>{dispatch.threadId?.slice(0, 12) ?? "Not started"}</dd>
+              </div>
+              <div>
+                <dt>Provider</dt>
+                <dd>{dispatch.providerId}</dd>
               </div>
             </dl>
             {dispatch.threadId ? (
@@ -118,14 +120,34 @@ export function DispatchHistory({
             </p>
             {dispatch.finalResponse ? (
               <details className="bs-dispatch__result">
-                <summary>Codex result</summary>
+                <summary>Agent result</summary>
                 <p>{dispatch.finalResponse}</p>
+                {dispatch.validation.length > 0 ? (
+                  <div className="bs-dispatch__result-section">
+                    <strong>Validation</strong>
+                    <ul>
+                      {dispatch.validation.map((item, index) => (
+                        <li key={`${index}:${item}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {dispatch.risks.length > 0 ? (
+                  <div className="bs-dispatch__result-section" data-risk="true">
+                    <strong>Remaining risks</strong>
+                    <ul>
+                      {dispatch.risks.map((item, index) => (
+                        <li key={`${index}:${item}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </details>
             ) : null}
             {dispatch.error ? <p className="bs-dispatch__error">{dispatch.error}</p> : null}
           </article>
         ))}
       </div>
-    </section>
+    </details>
   );
 }

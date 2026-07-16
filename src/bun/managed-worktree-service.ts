@@ -71,10 +71,11 @@ export class ManagedWorktreeService {
     workPackage: WorkPackage,
     dispatchId: string,
   ): Promise<ManagedWorktree> {
-    if (base.selected.dirty || plan.repositoryDirty) {
+    const refreshedBase = await this.registry.resolve(base.selected.worktreeId);
+    if (refreshedBase.selected.dirty || plan.repositoryDirty) {
       throw new Error("Commit or stash base worktree changes before dispatching to a new worktree");
     }
-    if (base.selected.head !== plan.repositoryHead) {
+    if (refreshedBase.selected.head !== plan.repositoryHead) {
       throw new Error("The base worktree changed after planning; wait for a fresh plan");
     }
     const shortPlanId = plan.id.replaceAll("-", "").slice(0, 8);
@@ -82,18 +83,46 @@ export class ManagedWorktreeService {
     const branch = `backlogsmith/${shortPlanId}-${shortDispatchId}-${slug(workPackage.title)}`;
     const path = join(this.rootDirectory, plan.repositoryId, dispatchId);
     await mkdir(dirname(path), { recursive: true });
-    await this.runGit(base.selected.root, [
-      "worktree",
-      "add",
-      "-b",
-      branch,
-      path,
-      plan.repositoryHead,
-    ]);
-    return {
-      branch,
-      registered: await this.registry.register(path),
-    };
+    let created = false;
+    try {
+      await this.runGit(refreshedBase.selected.root, [
+        "worktree",
+        "add",
+        "-b",
+        branch,
+        path,
+        plan.repositoryHead,
+      ]);
+      created = true;
+      return {
+        branch,
+        registered: await this.registry.register(path),
+      };
+    } catch (error) {
+      if (created) {
+        await this.removeGitWorktree(
+          refreshedBase.selected.root,
+          refreshedBase.selected.repositoryId,
+          path,
+          branch,
+        ).catch((cleanupError) => {
+          throw new Error(
+            `${error instanceof Error ? error.message : String(error)}; cleanup also failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+            { cause: error },
+          );
+        });
+      }
+      throw error;
+    }
+  }
+
+  async discard(base: RegisteredProject, managed: ManagedWorktree): Promise<void> {
+    await this.removeGitWorktree(
+      base.selected.root,
+      managed.registered.selected.repositoryId,
+      managed.registered.selected.root,
+      managed.branch,
+    );
   }
 
   async evaluate(dispatch: DispatchRecord): Promise<MergeEvaluation> {
@@ -171,7 +200,21 @@ export class ManagedWorktreeService {
     if (evaluation.status !== "ready") {
       throw new Error(evaluation.detail);
     }
-    const base = await this.registry.resolve(dispatch.baseWorktreeId);
+    const [base, managed] = await Promise.all([
+      this.registry.resolve(dispatch.baseWorktreeId),
+      this.registry.resolve(dispatch.worktreeId),
+    ]);
+    try {
+      await this.runGit(base.selected.root, [
+        "merge-base",
+        "--is-ancestor",
+        managed.selected.head,
+        base.selected.head,
+      ]);
+      return base.selected.head;
+    } catch {
+      // The package is not integrated yet; perform the guarded merge below.
+    }
     try {
       await this.runGit(base.selected.root, [
         "merge",
@@ -184,6 +227,30 @@ export class ManagedWorktreeService {
       await this.runGit(base.selected.root, ["merge", "--abort"]).catch(() => undefined);
       throw error;
     }
-    return (await this.registry.resolve(dispatch.baseWorktreeId)).selected.head;
+    const mergeCommit = (await this.runGit(base.selected.root, ["rev-parse", "HEAD"])).stdout;
+    await this.registry.register(base.selected.root).catch((error: unknown) => {
+      console.warn("Merged package but could not refresh the worktree registry", error);
+    });
+    return mergeCommit;
+  }
+
+  private async removeGitWorktree(
+    baseRoot: string,
+    repositoryId: string,
+    worktreePath: string,
+    branch: string,
+  ): Promise<void> {
+    const errors: string[] = [];
+    try {
+      await this.runGit(baseRoot, ["worktree", "remove", "--force", worktreePath]);
+      this.registry.forgetByRoot(repositoryId, worktreePath);
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+    await this.runGit(baseRoot, ["branch", "-D", branch])
+      .catch((error: unknown) => errors.push(error instanceof Error ? error.message : String(error)));
+    if (errors.length > 0) {
+      throw new Error(errors.join("; "));
+    }
   }
 }

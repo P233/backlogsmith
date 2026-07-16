@@ -15,6 +15,29 @@ interface WorkspaceHistorySource {
   listWorkspaceHistory(command: string): Promise<CodexWorkspaceHistoryItem[]>;
 }
 
+const PROBE_CONCURRENCY = 8;
+
+async function mapConcurrent<T, R>(
+  values: T[],
+  concurrency: number,
+  operation: (value: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(values.length);
+  let nextIndex = 0;
+  const workers = Array.from(
+    { length: Math.min(concurrency, values.length) },
+    async () => {
+      while (nextIndex < values.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await operation(values[index]!);
+      }
+    },
+  );
+  await Promise.all(workers);
+  return results;
+}
+
 export class ProjectDiscoveryService {
   private readonly probe: (path: string) => Promise<ProjectProbeResult>;
   private readonly resolveCodex: typeof resolveCodexCli;
@@ -31,8 +54,12 @@ export class ProjectDiscoveryService {
     const codex = await this.resolveCodex();
     const history = await this.client.listWorkspaceHistory(codex.command);
     const projects = new Map<string, DiscoveredProject>();
-    for (const item of history) {
-      const project = await this.resolveHistoryItem(item);
+    const resolved = await mapConcurrent(
+      history,
+      PROBE_CONCURRENCY,
+      (item) => this.resolveHistoryItem(item),
+    );
+    for (const project of resolved) {
       if (!project) {
         continue;
       }

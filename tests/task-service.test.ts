@@ -60,7 +60,6 @@ describe("TaskService", () => {
       project: registered.selected,
       tasks: [],
       currentPlan: null,
-      plans: [],
       dispatches: [],
     });
     store.close();

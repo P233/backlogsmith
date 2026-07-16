@@ -37,6 +37,7 @@ describe("collectRepositoryContext", () => {
       dirty: true,
     });
     expect(result.topLevelEntries).toEqual(["src", "package.json", "README.md"]);
+    expect(result.trackedPaths).toEqual(["src", "package.json", "README.md"]);
     expect(result.workingTreeChanges).toEqual(["M src/main.ts", "?? notes.txt"]);
     expect(result.files).toEqual([
       { path: "package.json", content: '{"name":"repo"}', truncated: false },
@@ -64,5 +65,17 @@ describe("collectRepositoryContext", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  test("caps the recursive tracked-path inventory", async () => {
+    const result = await collectRepositoryContext(project, {
+      runGit: async (_path, args) => args[0] === "ls-tree"
+        ? Array.from({ length: 900 }, (_, index) => `src/file-${index}.ts`).join("\n")
+        : "",
+      readFile: async () => null,
+    });
+
+    expect(result.trackedPaths).toHaveLength(800);
+    expect(result.topLevelEntries).toEqual(["src"]);
   });
 });

@@ -110,6 +110,7 @@ describe("ApplicationService", () => {
           dirty: project.dirty,
         },
         topLevelEntries: [],
+        trackedPaths: [],
         workingTreeChanges: [],
         recentCommits: [],
         files: [],
@@ -117,6 +118,8 @@ describe("ApplicationService", () => {
       }),
     });
     const dispatch = new DispatchService(store, {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
       start: async () => {
         throw new Error("not used");
       },
@@ -124,6 +127,7 @@ describe("ApplicationService", () => {
       create: async () => {
         throw new Error("not used");
       },
+      discard: async () => undefined,
       evaluate: async () => ({ status: "blocked", detail: "not used" }),
       finalize: async () => ({ status: "blocked", detail: "not used" }),
       merge: async () => {
@@ -179,7 +183,6 @@ describe("ApplicationService", () => {
       workspace: {
         project: { root: "/repo-feature", branch: "feature", dirty: true },
         tasks: [{ id: taskId, repositoryId }],
-        plans: [],
       },
     });
     planning.stop();

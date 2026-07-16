@@ -73,9 +73,9 @@ bun run build:canary
 
 - The Bun main process is the only owner of SQLite, Git subprocesses, and Codex App Server.
 - The webview receives a small allowlisted typed RPC surface; it cannot execute arbitrary commands.
-- Planning context is limited to Git metadata, the root tree, and a small allowlist of root architecture/configuration files. Arbitrary source scanning is intentionally excluded.
+- Planning context is limited to Git metadata, a bounded tracked-file path inventory, and a small allowlist of architecture/configuration files. Source contents are not scanned.
 - Planning turns are ephemeral and run in a fresh empty temporary directory with a read-only sandbox; the planning instructions prohibit tool use.
-- Dispatch turns are persistent, run only inside an app-managed worktree with a workspace-write sandbox, and are instructed to create one requested local commit without pushing or merging.
+- Dispatch turns are persistent, run only inside an app-managed worktree with a workspace-write sandbox, and leave validated changes uncommitted; BacklogSmith creates the single local package commit without pushing or merging.
 - Planning and dispatch are enabled only for ChatGPT-backed Codex authentication, so BacklogSmith will not silently fall back to API-billed credentials.
 - A persisted dispatch record is separate from its immutable source plan; BacklogSmith records cancellation, shutdown, recovery, worktree, and merge state without rewriting the approved package.
 - App Server owns Codex authentication. BacklogSmith does not read or persist OAuth tokens.

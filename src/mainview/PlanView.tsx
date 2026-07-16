@@ -1,24 +1,29 @@
-import { useMemo } from "react";
-import type {
-  DispatchRecord,
-  PlanRecord,
-  PlanningState,
-  WorkPackage,
+import { memo, useMemo } from "react";
+import {
+  isDispatchRetryable,
+  type DispatchRecord,
+  type PlanRecord,
+  type PlanningState,
+  type WorkPackage,
 } from "../shared/rpc";
 
 interface PlanViewProps {
+  busy: boolean;
   busyPackageId: string | null;
   dispatches: DispatchRecord[];
-  onDispatch: (workPackage: WorkPackage) => void;
-  onReplan: () => void;
+  onDispatch: (workPackage: WorkPackage) => Promise<void>;
+  onMerge: (dispatch: DispatchRecord) => Promise<void>;
+  onReplan: () => Promise<void>;
   plan: PlanRecord;
   planning: PlanningState;
 }
 
-export function PlanView({
+export const PlanView = memo(function PlanView({
+  busy,
   busyPackageId,
   dispatches,
   onDispatch,
+  onMerge,
   onReplan,
   plan,
   planning,
@@ -75,7 +80,7 @@ export function PlanView({
             className="bs-button bs-button--secondary"
             type="button"
             disabled={planning.status === "running" || planning.status === "scheduled"}
-            onClick={onReplan}
+            onClick={() => void onReplan()}
           >
             {planning.status === "running" || planning.status === "scheduled"
               ? "Replanning…"
@@ -91,13 +96,14 @@ export function PlanView({
           const active = dispatch?.status === "starting" ||
             dispatch?.status === "running" ||
             dispatch?.status === "cancelling";
-          const alreadyDispatched = dispatch &&
-            !["failed", "cancelled", "interrupted"].includes(dispatch.status);
+          const retryable = dispatch ? isDispatchRetryable(dispatch) : false;
+          const readyToMerge = dispatch?.mergeStatus === "ready";
+          const alreadyDispatched = dispatch && !retryable;
           const dispatchLabel = busyPackageId === workPackage.id
             ? "Creating worktree…"
             : !dispatch
               ? "Dispatch package"
-              : ["failed", "cancelled", "interrupted"].includes(dispatch.status)
+              : retryable
                 ? "Retry dispatch"
                 : dispatch.mergedAt
                   ? "Merged"
@@ -123,20 +129,31 @@ export function PlanView({
                   <p>{workPackage.summary}</p>
                 </div>
                 <div className="bs-package__dispatch">
-                  {dispatch ? <span data-status={dispatch.status}>{dispatch.status}</span> : null}
+                  {dispatch ? (
+                    <div className="bs-package__dispatch-state">
+                      <span data-status={dispatch.status}>{dispatch.status}</span>
+                      <small title={dispatch.worktreePath}>{dispatch.branch}</small>
+                    </div>
+                  ) : null}
                   <button
                     className="bs-button bs-button--primary"
                     type="button"
                     disabled={
-                      busyPackageId !== null ||
+                      busy ||
                       active ||
-                      Boolean(alreadyDispatched) ||
+                      (Boolean(alreadyDispatched) && !readyToMerge) ||
                       !dependenciesReady ||
                       plan.repositoryDirty
                     }
-                    onClick={() => onDispatch(workPackage)}
+                    onClick={() => {
+                      if (dispatch && readyToMerge) {
+                        void onMerge(dispatch);
+                      } else {
+                        void onDispatch(workPackage);
+                      }
+                    }}
                   >
-                    {dispatchLabel}
+                    {readyToMerge ? "Merge into base" : dispatchLabel}
                   </button>
                   {!dependenciesReady ? <small>Merge dependencies first</small> : null}
                   {plan.repositoryDirty ? <small>Base worktree must be clean</small> : null}
@@ -206,4 +223,4 @@ export function PlanView({
       ) : null}
     </section>
   );
-}
+});

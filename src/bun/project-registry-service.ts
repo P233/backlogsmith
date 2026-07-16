@@ -25,12 +25,9 @@ function findExistingWorktree(
   existing: WorktreeRecord[],
   inspected: InspectedWorktree,
 ): WorktreeRecord | undefined {
-  return existing.find(
-    (worktree) =>
-      (inspected.gitDirectory.length > 0 &&
-        worktree.gitDirectory === inspected.gitDirectory) ||
-      worktree.root === inspected.root,
-  );
+  return inspected.gitDirectory.length > 0
+    ? existing.find((worktree) => worktree.gitDirectory === inspected.gitDirectory)
+    : existing.find((worktree) => worktree.root === inspected.root);
 }
 
 function toContext(project: ProjectRecord, worktree: WorktreeRecord): WorktreeContext {
@@ -61,6 +58,10 @@ export class ProjectRegistryService {
 
   list(): ProjectRecord[] {
     return this.store.listProjects();
+  }
+
+  forgetByRoot(repositoryId: string, root: string): void {
+    this.store.deleteWorktreeByRoot(repositoryId, root);
   }
 
   read(worktreeId: string): RegisteredProject | null {

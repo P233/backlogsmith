@@ -203,7 +203,6 @@ export class PlanningService {
       requestedAt,
       error: null,
     });
-    this.publish();
     if (!job.running) {
       job.timer = setTimeout(() => {
         job.timer = null;
@@ -271,11 +270,16 @@ export class PlanningService {
     }
 
     const context = await this.collectContext(project);
+    const plans = new Map<string, ReturnType<AppStore["getPlan"]>>();
     const completedPackages = this.store
       .listRepositoryDispatches(project.repositoryId)
       .filter((dispatch) => dispatch.mergedAt !== null && dispatch.mergeCommit !== null)
       .flatMap((dispatch) => {
-        const stored = this.store.getPlan(dispatch.planId, dispatch.baseWorktreeId);
+        const key = `${dispatch.planId}:${dispatch.baseWorktreeId}`;
+        if (!plans.has(key)) {
+          plans.set(key, this.store.getPlan(dispatch.planId, dispatch.baseWorktreeId));
+        }
+        const stored = plans.get(key) ?? null;
         const workPackage = stored?.plan.packages.find((item) => item.id === dispatch.packageId);
         return workPackage && dispatch.mergeCommit
           ? [{
@@ -301,6 +305,7 @@ export class PlanningService {
     }
 
     const record: PlanRecord = {
+      schemaVersion: 1,
       id: this.createId(),
       repositoryId: project.repositoryId,
       worktreeId: project.worktreeId,

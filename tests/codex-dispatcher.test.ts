@@ -1,0 +1,92 @@
+import { describe, expect, test } from "bun:test";
+import { CodexDispatcher } from "../src/bun/codex-dispatcher";
+import type { PlanRecord, WorkPackage, WorktreeContext } from "../src/shared/rpc";
+
+const project: WorktreeContext = {
+  repositoryId: "94bed121-3498-477e-bfa2-6842da2dd459",
+  worktreeId: "ee81d076-8b94-48c1-87a7-ff1b49406799",
+  root: "/managed/package",
+  name: "repo",
+  branch: "backlogsmith/package",
+  head: "abc123",
+  dirty: false,
+};
+
+const workPackage: WorkPackage = {
+  id: "package",
+  title: "Implement package",
+  summary: "One cohesive package.",
+  commitMessage: "feat: implement package",
+  executionMode: "parallel",
+  dependsOn: [],
+  sourceTaskIds: ["79d4df1f-8e76-43ce-86dd-0ee1526ee935"],
+  likelyFiles: ["src/index.ts"],
+  tasks: [{
+    title: "Implement behavior",
+    description: "Implement the requested behavior.",
+    prompt: "Implement the behavior with tests.",
+    acceptanceCriteria: ["Tests pass"],
+    sourceTaskIds: ["79d4df1f-8e76-43ce-86dd-0ee1526ee935"],
+  }],
+};
+
+const plan: PlanRecord = {
+  schemaVersion: 1,
+  id: "48f60b2f-0535-49aa-805d-171e9863be27",
+  repositoryId: project.repositoryId,
+  worktreeId: project.worktreeId,
+  worktreePath: project.root,
+  repositoryHead: project.head,
+  repositoryDirty: false,
+  title: "Package plan",
+  summary: "Implement one package.",
+  sourceTasks: [{
+    id: workPackage.sourceTaskIds[0]!,
+    content: "Implement behavior",
+    updatedAt: "2026-07-16T12:00:00.000Z",
+  }],
+  contextFiles: [],
+  packages: [workPackage],
+  risks: [],
+  model: "test-model",
+  createdAt: "2026-07-16T12:00:00.000Z",
+};
+
+describe("CodexDispatcher", () => {
+  test("requires and parses a structured semantic outcome", async () => {
+    let receivedSchema: Record<string, unknown> | undefined;
+    const dispatcher = new CodexDispatcher({
+      startWorkspaceTurn: async (_command, cwd, prompt, outputSchema) => {
+        expect(cwd).toBe(project.root);
+        expect(prompt).toContain("BacklogSmith owns the single package commit");
+        receivedSchema = outputSchema;
+        return {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          model: "gpt-5.3-codex-spark",
+          completion: Promise.resolve(JSON.stringify({
+            outcome: "succeeded",
+            summary: "Implemented and verified the package.",
+            validation: ["bun test passed"],
+            risks: [],
+          })),
+        };
+      },
+      interruptWorkspaceTurn: async () => undefined,
+    }, async () => ({
+      command: "fake-codex",
+      source: "path",
+      version: "test",
+      warning: null,
+    }));
+
+    const execution = await dispatcher.start({ project, plan, workPackage });
+    expect(receivedSchema).toMatchObject({ type: "object", additionalProperties: false });
+    await expect(execution.completion).resolves.toEqual({
+      outcome: "succeeded",
+      summary: "Implemented and verified the package.",
+      validation: ["bun test passed"],
+      risks: [],
+    });
+  });
+});
