@@ -9,7 +9,12 @@ import {
 } from "../src/bun/dispatch-service";
 import type { RegisteredProject } from "../src/bun/project-registry-service";
 import type { RepositoryContextSnapshot } from "../src/bun/repository-context";
-import type { PlanRecord, WorkPackage, WorktreeContext } from "../src/shared/rpc";
+import type {
+  DispatchRecord,
+  PlanRecord,
+  WorkPackage,
+  WorktreeContext,
+} from "../src/shared/rpc";
 
 const planId = "48f60b2f-0535-49aa-805d-171e9863be27";
 const firstDispatchId = "d4978442-f4bd-43ad-8db2-69784a84990f";
@@ -40,20 +45,25 @@ const context: RepositoryContextSnapshot = {
 };
 
 function workPackage(id: string, sourceTaskId: string): WorkPackage {
+  const requirementId = `requirement-${id}`;
   return {
     id,
+    logicalId: `logical-${id}`,
     title: id === "recovery" ? "Implement recovery" : "Expose recovery status",
     summary: "One cohesive package.",
     commitMessage: `feat: ${id}`,
     executionMode: "parallel",
     dependsOn: [],
+    requirementIds: [requirementId],
     sourceTaskIds: [sourceTaskId],
     likelyFiles: [],
     tasks: [{
+      id: `plan-item-${id}`,
       title: id,
       description: "Implement the package.",
       prompt: "Implement the package with focused tests.",
       acceptanceCriteria: ["The package is complete"],
+      requirementIds: [requirementId],
       sourceTaskIds: [sourceTaskId],
     }],
   };
@@ -64,8 +74,12 @@ function succeeded(summary = "Implemented the package."): DispatchCompletion {
 }
 
 const plan: PlanRecord = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   id: planId,
+  parentPlanId: null,
+  generationMode: "full",
+  contextFingerprint: "context-1",
+  incrementalDepth: 0,
   repositoryId,
   worktreeId: baseWorktreeId,
   worktreePath: "/repo",
@@ -77,6 +91,20 @@ const plan: PlanRecord = {
     { id: firstSourceId, content: "Implement recovery", updatedAt: "2026-07-15T12:00:00.000Z" },
     { id: secondSourceId, content: "Expose status", updatedAt: "2026-07-15T12:00:00.000Z" },
   ],
+  requirements: [
+    {
+      id: "requirement-recovery",
+      sourceTaskId: firstSourceId,
+      title: "recovery",
+      description: "Implement the package.",
+    },
+    {
+      id: "requirement-recovery-status",
+      sourceTaskId: secondSourceId,
+      title: "recovery-status",
+      description: "Implement the package.",
+    },
+  ],
   contextFiles: ["README.md"],
   packages: [
     workPackage("recovery", firstSourceId),
@@ -86,6 +114,47 @@ const plan: PlanRecord = {
   model: "test-model",
   createdAt: "2026-07-15T14:00:00.000Z",
 };
+
+function storedDispatch(
+  workPackage: WorkPackage,
+  status: DispatchRecord["status"],
+  overrides: Partial<DispatchRecord> = {},
+): DispatchRecord {
+  return {
+    schemaVersion: 1,
+    id: crypto.randomUUID(),
+    providerId: "test-agent",
+    repositoryId,
+    baseWorktreeId,
+    worktreeId: baseWorktreeId,
+    worktreePath: "/repo",
+    branch: `backlogsmith/${workPackage.id}`,
+    planId,
+    planTitle: plan.title,
+    packageId: workPackage.id,
+    packageLogicalId: workPackage.logicalId,
+    packageTitle: workPackage.title,
+    repositoryHead: plan.repositoryHead,
+    items: [],
+    threadId: null,
+    turnId: null,
+    model: null,
+    status,
+    agentOutcome: null,
+    finalResponse: null,
+    validation: [],
+    risks: [],
+    error: status === "failed" ? "Fixture failure" : null,
+    mergeStatus: "unavailable",
+    mergeDetail: "Fixture dispatch",
+    mergedAt: null,
+    mergeCommit: null,
+    transitions: [],
+    createdAt: "2026-07-15T14:30:00.000Z",
+    updatedAt: "2026-07-15T14:30:00.000Z",
+    ...overrides,
+  };
+}
 
 const registered: RegisteredProject = {
   project: {
@@ -121,10 +190,11 @@ function createService(
     status: "ready",
     detail: "Ready to merge",
   },
+  sourcePlan: PlanRecord = plan,
 ) {
   const store = new AppStore(":memory:");
   store.saveProject(registered.project);
-  for (const source of plan.sourceTasks) {
+  for (const source of sourcePlan.sourceTasks) {
     store.createTask({
       id: source.id,
       repositoryId,
@@ -134,7 +204,7 @@ function createService(
       updatedAt: source.updatedAt,
     }, "/repo");
   }
-  store.recordPlan(plan, context, "planning-thread");
+  store.recordPlan(sourcePlan, context, "planning-thread");
   const dispatchIds = [firstDispatchId, secondDispatchId];
   let finalizeCalls = 0;
   let discardCalls = 0;
@@ -280,6 +350,105 @@ describe("DispatchService", () => {
       }
     });
     expect(store.listActiveDispatches()).toEqual([]);
+    store.close();
+  });
+
+  test("serializes concurrent starts for the same logical package across plan revisions", async () => {
+    const rejectCompletions: Array<(error: Error) => void> = [];
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: crypto.randomUUID(),
+        turnId: crypto.randomUUID(),
+        model: "test-model",
+        completion: new Promise<DispatchCompletion>((_resolve, reject) => {
+          rejectCompletions.push(reject);
+        }),
+      }),
+    };
+    let releaseFirstCreate: () => void = () => {};
+    const firstCreateGate = new Promise<void>((resolve) => {
+      releaseFirstCreate = resolve;
+    });
+    let firstCreateStarted: () => void = () => {};
+    const firstCreateStartedPromise = new Promise<void>((resolve) => {
+      firstCreateStarted = resolve;
+    });
+    let createCalls = 0;
+    const { service, store } = createService(executor, context, async () => {
+      createCalls += 1;
+      if (createCalls === 1) {
+        firstCreateStarted();
+        await firstCreateGate;
+      }
+    });
+    const revisedPlanId = "2edc2a69-746f-4923-bc71-f2ba41bc4d88";
+    store.recordPlan({
+      ...plan,
+      id: revisedPlanId,
+      parentPlanId: plan.id,
+      generationMode: "incremental",
+      incrementalDepth: 1,
+      createdAt: "2026-07-15T14:05:00.000Z",
+    }, context, "revised-planning-thread");
+
+    const firstStart = service.start(registered, {
+      planId,
+      packageId: "recovery",
+    });
+    await firstCreateStartedPromise;
+    const secondResult = await service.start(registered, {
+      planId: revisedPlanId,
+      packageId: "recovery",
+    }).then(
+      () => ({ error: null }),
+      (error: unknown) => ({ error }),
+    );
+    releaseFirstCreate();
+    await firstStart;
+    await service.prepareForShutdown(async () => {
+      for (const reject of rejectCompletions) {
+        reject(new Error("App Server stopped"));
+      }
+    });
+
+    expect(secondResult.error).toBeInstanceOf(Error);
+    expect((secondResult.error as Error).message).toContain("already starting");
+    expect(createCalls).toBe(1);
+    store.close();
+  });
+
+  test("does not lose duplicate protection beyond the visible history limit", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("A duplicate package must not reach the executor");
+      },
+    };
+    const { service, store } = createService(executor);
+    const target = plan.packages[0]!;
+    store.recordDispatch(storedDispatch(target, "running"));
+    for (let index = 0; index < 100; index += 1) {
+      const noise = {
+        ...plan.packages[1]!,
+        id: `noise-${index}`,
+        logicalId: `logical-noise-${index}`,
+      };
+      store.recordDispatch(storedDispatch(noise, "failed"));
+    }
+
+    expect(store.listRepositoryDispatches(repositoryId)).toHaveLength(100);
+    expect(
+      store.listRepositoryDispatches(repositoryId).some(
+        (dispatch) => dispatch.packageLogicalId === target.logicalId,
+      ),
+    ).toBeFalse();
+    expect(store.listRepositoryDispatchLifecycle(repositoryId)).toHaveLength(101);
+    await expect(
+      service.start(registered, { planId, packageId: target.id }),
+    ).rejects.toThrow("already been dispatched");
     store.close();
   });
 
@@ -568,6 +737,69 @@ describe("DispatchService", () => {
       expect.objectContaining({ id: secondSourceId, status: "inbox" }),
       expect.objectContaining({ id: firstSourceId, status: "done" }),
     ]);
+    store.close();
+  });
+
+  test("completes a raw input only after every derived requirement is merged", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: crypto.randomUUID(),
+        turnId: crypto.randomUUID(),
+        model: "test-model",
+        completion: Promise.resolve(succeeded("Done")),
+      }),
+    };
+    const requirementPlan: PlanRecord = {
+      ...plan,
+      sourceTasks: [plan.sourceTasks[0]!],
+      requirements: [
+        {
+          id: "requirement-recovery",
+          sourceTaskId: firstSourceId,
+          title: "Implement recovery",
+          description: "Implement recovery behavior.",
+        },
+        {
+          id: "requirement-recovery-status",
+          sourceTaskId: firstSourceId,
+          title: "Expose recovery status",
+          description: "Expose recovery status separately.",
+        },
+      ],
+      packages: [
+        workPackage("recovery", firstSourceId),
+        workPackage("recovery-status", firstSourceId),
+      ],
+    };
+    const { service, store } = createService(
+      executor,
+      context,
+      null,
+      { status: "ready", detail: "Ready to merge" },
+      requirementPlan,
+    );
+    const waitForReady = (dispatchId: string) =>
+      new Promise<void>((resolve) => {
+        service.setListener(() => {
+          if (store.getDispatch(dispatchId)?.mergeStatus === "ready") {
+            resolve();
+          }
+        });
+      });
+
+    let ready = waitForReady(firstDispatchId);
+    await service.start(registered, { planId, packageId: "recovery" });
+    await ready;
+    await service.merge({ dispatchId: firstDispatchId });
+    expect(store.listTasks(repositoryId)[0]?.status).toBe("inbox");
+
+    ready = waitForReady(secondDispatchId);
+    await service.start(registered, { planId, packageId: "recovery-status" });
+    await ready;
+    await service.merge({ dispatchId: secondDispatchId });
+    expect(store.listTasks(repositoryId)[0]?.status).toBe("done");
     store.close();
   });
 });

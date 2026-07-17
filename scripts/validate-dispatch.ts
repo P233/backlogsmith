@@ -48,9 +48,14 @@ try {
   const project = registered.selected;
   const context = await collectRepositoryContext(project);
   const sourceTaskId = crypto.randomUUID();
+  const requirementId = crypto.randomUUID();
   const plan: PlanRecord = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: crypto.randomUUID(),
+    parentPlanId: null,
+    generationMode: "full",
+    contextFingerprint: "dispatch-validation-context",
+    incrementalDepth: 0,
     repositoryId: project.repositoryId,
     worktreeId: project.worktreeId,
     worktreePath: project.root,
@@ -63,17 +68,26 @@ try {
       content: "Replace the validation marker in an isolated worktree for BacklogSmith to commit.",
       updatedAt: new Date().toISOString(),
     }],
+    requirements: [{
+      id: requirementId,
+      sourceTaskId,
+      title: "Update the validation marker",
+      description: "Change the single marker from before to after.",
+    }],
     contextFiles: [],
     packages: [{
       id: "update-validation-marker",
+      logicalId: crypto.randomUUID(),
       title: "Update the validation marker",
       summary: "Change the marker and verify the exact file set.",
       commitMessage: "test: update validation marker",
       executionMode: "parallel",
       dependsOn: [],
+      requirementIds: [requirementId],
       sourceTaskIds: [sourceTaskId],
       likelyFiles: ["validation.txt"],
       tasks: [{
+        id: crypto.randomUUID(),
         title: "Update the validation marker",
         description: "Change the single marker from before to after.",
         prompt:
@@ -82,6 +96,7 @@ try {
           "validation.txt contains exactly `after` followed by one newline",
           "No files other than validation.txt are changed",
         ],
+        requirementIds: [requirementId],
         sourceTaskIds: [sourceTaskId],
       }],
     }],

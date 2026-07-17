@@ -36,21 +36,25 @@ export const PlanView = memo(function PlanView({
     () => {
       const latest = new Map<string, DispatchRecord>();
       for (const dispatch of dispatches) {
-        if (dispatch.planId === plan.id && !latest.has(dispatch.packageId)) {
-          latest.set(dispatch.packageId, dispatch);
+        if (!latest.has(dispatch.packageLogicalId)) {
+          latest.set(dispatch.packageLogicalId, dispatch);
         }
       }
       return latest;
     },
-    [dispatches, plan.id],
+    [dispatches],
   );
-  const mergedPackages = useMemo(
+  const mergedPackageLogicalIds = useMemo(
     () => new Set(
       dispatches
-        .filter((dispatch) => dispatch.planId === plan.id && dispatch.mergedAt !== null)
-        .map((dispatch) => dispatch.packageId),
+        .filter((dispatch) => dispatch.mergedAt !== null)
+        .map((dispatch) => dispatch.packageLogicalId),
     ),
-    [dispatches, plan.id],
+    [dispatches],
+  );
+  const logicalIdByPackageId = useMemo(
+    () => new Map(plan.packages.map((item) => [item.id, item.logicalId])),
+    [plan.packages],
   );
 
   return (
@@ -75,6 +79,14 @@ export const PlanView = memo(function PlanView({
               <dt>Packages</dt>
               <dd>{plan.packages.length}</dd>
             </div>
+            <div>
+              <dt>Revision</dt>
+              <dd>
+                {plan.generationMode === "incremental"
+                  ? `Incremental ${plan.incrementalDepth}`
+                  : "Full reconciliation"}
+              </dd>
+            </div>
           </dl>
           <button
             className="bs-button bs-button--secondary"
@@ -91,8 +103,11 @@ export const PlanView = memo(function PlanView({
 
       <div className="bs-package-list">
         {plan.packages.map((workPackage, index) => {
-          const dispatch = packageDispatches.get(workPackage.id);
-          const dependenciesReady = workPackage.dependsOn.every((id) => mergedPackages.has(id));
+          const dispatch = packageDispatches.get(workPackage.logicalId);
+          const dependenciesReady = workPackage.dependsOn.every((id) => {
+            const logicalId = logicalIdByPackageId.get(id);
+            return logicalId ? mergedPackageLogicalIds.has(logicalId) : false;
+          });
           const active = dispatch?.status === "starting" ||
             dispatch?.status === "running" ||
             dispatch?.status === "cancelling";
@@ -114,7 +129,7 @@ export const PlanView = memo(function PlanView({
             <article
               className="bs-package"
               data-mode={workPackage.executionMode}
-              key={workPackage.id}
+              key={workPackage.logicalId}
             >
               <header className="bs-package__header">
                 <div className="bs-package__index" aria-hidden="true">
@@ -183,7 +198,7 @@ export const PlanView = memo(function PlanView({
 
               <ol className="bs-package__tasks">
                 {workPackage.tasks.map((task, taskIndex) => (
-                  <li key={`${workPackage.id}-${taskIndex}`}>
+                  <li key={task.id}>
                     <article className="bs-plan-item">
                       <div className="bs-plan-item__rail">
                         <div className="bs-plan-item__order" aria-hidden="true">

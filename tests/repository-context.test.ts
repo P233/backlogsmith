@@ -22,6 +22,7 @@ describe("collectRepositoryContext", () => {
       runGit: async (_path, args) => {
         if (args[0] === "ls-tree") return "src\npackage.json\nREADME.md";
         if (args[0] === "status") return " M src/main.ts\n?? notes.txt";
+        if (args[0] === "rev-parse") return "def789\nfeature/current";
         return "abc123\tCurrent work\ndef456\tPrevious work";
       },
       readFile: async (path) => {
@@ -32,8 +33,8 @@ describe("collectRepositoryContext", () => {
 
     expect(result.project).toEqual({
       name: "repo",
-      branch: "main",
-      head: "abc123",
+      branch: "feature/current",
+      head: "def789",
       dirty: true,
     });
     expect(result.topLevelEntries).toEqual(["src", "package.json", "README.md"]);
@@ -62,6 +63,25 @@ describe("collectRepositoryContext", () => {
       expect(result.files).toEqual([
         { path: "package.json", content: '{"name":"safe"}', truncated: false },
       ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("captures only the bounded prefix of a large context file", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "backlogsmith-context-limit-"));
+    try {
+      await writeFile(join(directory, "README.md"), "x".repeat(100_000), "utf8");
+      const result = await collectRepositoryContext(
+        { ...project, root: directory },
+        { runGit: async () => "" },
+      );
+
+      expect(result.files).toEqual([{
+        path: "README.md",
+        content: "x".repeat(16_000),
+        truncated: true,
+      }]);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

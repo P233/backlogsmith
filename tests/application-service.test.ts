@@ -100,6 +100,18 @@ describe("ApplicationService", () => {
           risks: [],
         },
       }),
+      generateIncremental: async () => ({
+        threadId: "incremental-thread",
+        model: "test-model",
+        output: {
+          decision: "full-replan",
+          reason: "The fixture always exercises full planning",
+          title: "Shared plan",
+          summary: "Compile the complete Inbox.",
+          operations: [],
+          risks: [],
+        },
+      }),
     }, {
       debounceMs: 0,
       collectContext: async (project) => ({

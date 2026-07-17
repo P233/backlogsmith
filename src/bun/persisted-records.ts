@@ -9,28 +9,43 @@ const planSourceTaskSchema = z.object({
 });
 
 const planItemSchema = z.object({
+  id: z.string().optional(),
   title: z.string(),
   description: z.string(),
   prompt: z.string(),
   acceptanceCriteria: z.array(z.string()),
+  requirementIds: z.array(z.string()).optional(),
   sourceTaskIds: z.array(z.string().uuid()),
 });
 
 const workPackageSchema = z.object({
   id: z.string(),
+  logicalId: z.string().optional(),
   title: z.string(),
   summary: z.string(),
   commitMessage: z.string(),
   executionMode: z.enum(["sequential", "parallel"]),
   dependsOn: z.array(z.string()),
+  requirementIds: z.array(z.string()).optional(),
   sourceTaskIds: z.array(z.string().uuid()),
   likelyFiles: z.array(z.string()),
   tasks: z.array(planItemSchema),
 });
 
+const planRequirementSchema = z.object({
+  id: z.string(),
+  sourceTaskId: z.string().uuid(),
+  title: z.string(),
+  description: z.string(),
+});
+
 const planRecordSchema = z.object({
-  schemaVersion: z.literal(1).default(1),
+  schemaVersion: z.union([z.literal(1), z.literal(2)]).default(1),
   id: z.string().uuid(),
+  parentPlanId: z.string().uuid().nullable().optional(),
+  generationMode: z.enum(["full", "incremental"]).optional(),
+  contextFingerprint: z.string().optional(),
+  incrementalDepth: z.number().int().nonnegative().optional(),
   repositoryId: z.string().uuid(),
   worktreeId: z.string().uuid(),
   worktreePath: z.string(),
@@ -39,6 +54,7 @@ const planRecordSchema = z.object({
   title: z.string(),
   summary: z.string(),
   sourceTasks: z.array(planSourceTaskSchema),
+  requirements: z.array(planRequirementSchema).optional(),
   contextFiles: z.array(z.string()),
   packages: z.array(workPackageSchema),
   risks: z.array(z.string()),
@@ -88,6 +104,7 @@ const dispatchRecordSchema = z.object({
   planId: z.string().uuid(),
   planTitle: z.string(),
   packageId: z.string(),
+  packageLogicalId: z.string().optional(),
   packageTitle: z.string(),
   repositoryHead: z.string(),
   items: z.array(z.object({
@@ -128,11 +145,54 @@ function parseJson(value: string, recordType: string): unknown {
 }
 
 export function parseStoredPlan(value: string): PlanRecord {
-  return planRecordSchema.parse(parseJson(value, "plan")) as PlanRecord;
+  const parsed = planRecordSchema.parse(parseJson(value, "plan"));
+  const requirements = parsed.requirements ?? parsed.sourceTasks.map((source) => ({
+    id: `legacy:${source.id}`,
+    sourceTaskId: source.id,
+    title: source.content.slice(0, 160),
+    description: source.content,
+  }));
+  const requirementIdsBySource = new Map<string, string[]>();
+  for (const requirement of requirements) {
+    const ids = requirementIdsBySource.get(requirement.sourceTaskId) ?? [];
+    ids.push(requirement.id);
+    requirementIdsBySource.set(requirement.sourceTaskId, ids);
+  }
+  const packages = parsed.packages.map((workPackage) => {
+    const logicalId = workPackage.logicalId ?? `legacy:${parsed.id}:${workPackage.id}`;
+    const tasks = workPackage.tasks.map((item, index) => ({
+      ...item,
+      id: item.id ?? `${logicalId}:task:${index}`,
+      requirementIds: item.requirementIds ??
+        item.sourceTaskIds.flatMap((sourceId) => requirementIdsBySource.get(sourceId) ?? []),
+    }));
+    return {
+      ...workPackage,
+      logicalId,
+      requirementIds: workPackage.requirementIds ??
+        [...new Set(tasks.flatMap((item) => item.requirementIds))],
+      tasks,
+    };
+  });
+  return {
+    ...parsed,
+    schemaVersion: 2,
+    parentPlanId: parsed.parentPlanId ?? null,
+    generationMode: parsed.generationMode ?? "full",
+    contextFingerprint: parsed.contextFingerprint ?? "",
+    incrementalDepth: parsed.incrementalDepth ?? 0,
+    requirements,
+    packages,
+  } as PlanRecord;
 }
 
 export function parseStoredDispatch(value: string): DispatchRecord {
-  return dispatchRecordSchema.parse(parseJson(value, "dispatch")) as DispatchRecord;
+  const parsed = dispatchRecordSchema.parse(parseJson(value, "dispatch"));
+  return {
+    ...parsed,
+    packageLogicalId: parsed.packageLogicalId ??
+      `legacy:${parsed.planId}:${parsed.packageId}`,
+  } as DispatchRecord;
 }
 
 export function parseStoredRepositoryContext(value: string): RepositoryContextSnapshot {

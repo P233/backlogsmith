@@ -131,40 +131,51 @@ describe("ManagedWorktreeService", () => {
         createId: () => ids.shift() ?? crypto.randomUUID(),
       });
       const base = await registry.register(baseRoot);
+      const requirementId = "requirement-feature";
       const workPackage: WorkPackage = {
         id: "update-feature",
+        logicalId: "logical-update-feature",
         title: "Update feature",
         summary: "Change the feature marker.",
         commitMessage: "feat: update feature",
         executionMode: "parallel",
         dependsOn: [],
+        requirementIds: [requirementId],
         sourceTaskIds: ["79d4df1f-8e76-43ce-86dd-0ee1526ee935"],
         likelyFiles: ["feature.txt"],
         tasks: [{
+          id: "plan-item-feature",
           title: "Update marker",
           description: "Change the marker.",
           prompt: "Change feature.txt.",
           acceptanceCriteria: ["The marker changes"],
+          requirementIds: [requirementId],
           sourceTaskIds: ["79d4df1f-8e76-43ce-86dd-0ee1526ee935"],
         }],
       };
       const otherPackage: WorkPackage = {
         ...workPackage,
         id: "update-other",
+        logicalId: "logical-update-other",
         title: "Update other",
         summary: "Change the other marker.",
         commitMessage: "feat: update other",
         likelyFiles: ["other.txt"],
         tasks: [{
           ...workPackage.tasks[0]!,
+          id: "plan-item-other",
           title: "Update other marker",
           description: "Change the other marker.",
           prompt: "Change other.txt.",
         }],
       };
       const plan: PlanRecord = {
-        schemaVersion: 1,
+        schemaVersion: 2,
         id: "48f60b2f-0535-49aa-805d-171e9863be27",
+        parentPlanId: null,
+        generationMode: "full",
+        contextFingerprint: "context-1",
+        incrementalDepth: 0,
         repositoryId: base.selected.repositoryId,
         worktreeId: base.selected.worktreeId,
         worktreePath: base.selected.root,
@@ -176,6 +187,12 @@ describe("ManagedWorktreeService", () => {
           id: "79d4df1f-8e76-43ce-86dd-0ee1526ee935",
           content: "Update the feature",
           updatedAt: "2026-07-16T12:00:00.000Z",
+        }],
+        requirements: [{
+          id: requirementId,
+          sourceTaskId: "79d4df1f-8e76-43ce-86dd-0ee1526ee935",
+          title: "Update marker",
+          description: "Change the marker.",
         }],
         contextFiles: [],
         packages: [workPackage, otherPackage],
@@ -206,6 +223,7 @@ describe("ManagedWorktreeService", () => {
         planId: plan.id,
         planTitle: plan.title,
         packageId: workPackage.id,
+        packageLogicalId: workPackage.logicalId,
         packageTitle: workPackage.title,
         repositoryHead: plan.repositoryHead,
         items: [],
@@ -237,6 +255,7 @@ describe("ManagedWorktreeService", () => {
         worktreePath: otherManagedPath,
         branch: otherManaged.branch,
         packageId: otherPackage.id,
+        packageLogicalId: otherPackage.logicalId,
         packageTitle: otherPackage.title,
       };
       await expect(manager.finalize(otherDispatch, otherPackage.commitMessage)).resolves.toEqual({

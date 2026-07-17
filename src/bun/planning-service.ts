@@ -1,63 +1,54 @@
-import { z } from "zod";
 import type {
+  DispatchRecord,
   PlanRecord,
   PlanningState,
   TaskItem,
   WorkPackage,
   WorktreeContext,
 } from "../shared/rpc";
+import { isDispatchRetryable } from "../shared/rpc";
 import type { AppStore } from "./app-store";
+import {
+  applyIncrementalPlan,
+  generatedPlanSchema,
+  incrementalPlanSchema,
+  materializeFullPlan,
+} from "./plan-revisions";
 import type { RegisteredProject } from "./project-registry-service";
 import {
+  compactRepositoryContext,
   collectRepositoryContext,
+  collectRepositoryContextFingerprint,
+  fingerprintRepositoryContext,
+  type CompactRepositoryContext,
   type RepositoryContextSnapshot,
 } from "./repository-context";
 
-const planItemSchema = z.object({
-  title: z.string().trim().min(1).max(160),
-  description: z.string().trim().min(1).max(4_000),
-  prompt: z.string().trim().min(1).max(12_000),
-  acceptanceCriteria: z.array(z.string().trim().min(1).max(1_000)).min(1).max(12),
-  sourceTaskIds: z.array(z.string().uuid()).min(1).max(200).refine(
-    (ids) => new Set(ids).size === ids.length,
-    "A planned task contains duplicate source input IDs",
-  ),
-});
-
-const workPackageSchema = z.object({
-  id: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
-  title: z.string().trim().min(1).max(160),
-  summary: z.string().trim().min(1).max(4_000),
-  commitMessage: z.string().trim().min(1).max(200),
-  executionMode: z.enum(["sequential", "parallel"]),
-  dependsOn: z.array(z.string().trim().min(1).max(64)).max(30).refine(
-    (ids) => new Set(ids).size === ids.length,
-    "A work package contains duplicate dependencies",
-  ),
-  sourceTaskIds: z.array(z.string().uuid()).min(1).max(200).refine(
-    (ids) => new Set(ids).size === ids.length,
-    "A work package contains duplicate source input IDs",
-  ),
-  likelyFiles: z.array(z.string().trim().min(1).max(500)).max(30),
-  tasks: z.array(planItemSchema).min(1).max(20),
-});
-
-const generatedPlanSchema = z.object({
-  title: z.string().trim().min(1).max(160),
-  summary: z.string().trim().min(1).max(2_000),
-  packages: z.array(workPackageSchema).min(1).max(30),
-  risks: z.array(z.string().trim().min(1).max(1_000)).max(20),
-});
+const MAX_INCREMENTAL_DEPTH = 10;
+const MAX_INCREMENTAL_INPUT_CHARACTERS = 40_000;
+const MAX_INCREMENTAL_TASKS = 10;
 
 export interface PlanGeneratorInput {
   project: WorktreeContext;
   tasks: TaskItem[];
   context: RepositoryContextSnapshot;
+  basePlan: PlanRecord | null;
+  lockedPackages: WorkPackage[];
   completedPackages: Array<{
     commit: string;
+    requirementIds: string[];
     sourceTaskIds: string[];
     title: string;
   }>;
+}
+
+export interface IncrementalPlanGeneratorInput {
+  project: WorktreeContext;
+  newTasks: TaskItem[];
+  basePlan: PlanRecord;
+  candidates: WorkPackage[];
+  compactContext: CompactRepositoryContext;
+  lockedPackageLogicalIds: string[];
 }
 
 export interface PlanGeneratorResult {
@@ -68,11 +59,14 @@ export interface PlanGeneratorResult {
 
 export interface PlanGenerator {
   generate(input: PlanGeneratorInput): Promise<PlanGeneratorResult>;
+  generateIncremental(input: IncrementalPlanGeneratorInput): Promise<PlanGeneratorResult>;
 }
 
 interface PlanningServiceDependencies {
   collectContext?: (project: WorktreeContext) => Promise<RepositoryContextSnapshot>;
+  collectContextFingerprint?: (project: WorktreeContext) => Promise<string>;
   createId?: () => string;
+  createEntityId?: () => string;
   debounceMs?: number;
   now?: () => Date;
 }
@@ -92,64 +86,62 @@ function taskSignature(tasks: TaskItem[]): string {
     .join("|");
 }
 
-function validatePackages(packages: WorkPackage[], sourceIds: Set<string>): void {
-  const packageIds = new Set(packages.map((item) => item.id));
-  if (packageIds.size !== packages.length) {
-    throw new Error("Codex returned duplicate work package IDs");
-  }
-  for (const item of packages) {
-    if (item.dependsOn.includes(item.id)) {
-      throw new Error(`Work package ${item.id} depends on itself`);
-    }
-    if (item.dependsOn.some((id) => !packageIds.has(id))) {
-      throw new Error(`Work package ${item.id} references an unknown dependency`);
-    }
-    const taskSourceIds = new Set(item.tasks.flatMap((task) => task.sourceTaskIds));
-    const packageSourceIds = new Set(item.sourceTaskIds);
-    if (
-      [...taskSourceIds].some((id) => !packageSourceIds.has(id)) ||
-      [...packageSourceIds].some((id) => !taskSourceIds.has(id))
-    ) {
-      throw new Error(`Work package ${item.id} source IDs do not match its planned tasks`);
-    }
-  }
-  const visiting = new Set<string>();
-  const visited = new Set<string>();
-  const byId = new Map(packages.map((item) => [item.id, item]));
-  const visit = (id: string): void => {
-    if (visiting.has(id)) {
-      throw new Error("Codex returned a cyclic work package dependency graph");
-    }
-    if (visited.has(id)) {
-      return;
-    }
-    visiting.add(id);
-    for (const dependency of byId.get(id)?.dependsOn ?? []) {
-      visit(dependency);
-    }
-    visiting.delete(id);
-    visited.add(id);
-  };
-  for (const id of packageIds) {
-    visit(id);
-  }
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
-  const plannedIds = new Set(
-    packages.flatMap((item) => [
-      ...item.sourceTaskIds,
-      ...item.tasks.flatMap((task) => task.sourceTaskIds),
-    ]),
+function dispatchPlanningSignature(dispatches: DispatchRecord[]): string {
+  return dispatches
+    .filter((dispatch) =>
+      dispatch.mergedAt !== null || !isDispatchRetryable(dispatch)
+    )
+    .map((dispatch) => [
+      dispatch.id,
+      dispatch.packageLogicalId,
+      dispatch.mergedAt ?? "locked",
+      dispatch.mergeCommit ?? "",
+    ].join(":"))
+    .sort()
+    .join("|");
+}
+
+function words(value: string): Set<string> {
+  return new Set(
+    value
+      .toLocaleLowerCase()
+      .match(/[\p{L}\p{N}_-]{3,}/gu) ?? [],
   );
-  if (
-    [...plannedIds].some((id) => !sourceIds.has(id)) ||
-    [...sourceIds].some((id) => !plannedIds.has(id))
-  ) {
-    throw new Error("Codex returned a plan whose source input IDs do not match the Inbox");
-  }
+}
+
+function selectCandidatePackages(
+  plan: PlanRecord,
+  tasks: TaskItem[],
+): WorkPackage[] {
+  const taskWords = words(tasks.map((item) => item.content).join("\n"));
+  return plan.packages
+    .map((workPackage, index) => {
+      const packageWords = words([
+        workPackage.title,
+        workPackage.summary,
+        ...workPackage.likelyFiles,
+        ...workPackage.tasks.flatMap((item) => [item.title, item.description]),
+      ].join("\n"));
+      const score = [...taskWords].reduce(
+        (total, word) => total + (packageWords.has(word) ? 1 : 0),
+        0,
+      );
+      return { index, score, workPackage };
+    })
+    .filter((item) => item.score > 0)
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .slice(0, 3)
+    .map((item) => item.workPackage);
 }
 
 export class PlanningService {
   private readonly collectContext: (project: WorktreeContext) => Promise<RepositoryContextSnapshot>;
+  private readonly collectContextFingerprint: (project: WorktreeContext) => Promise<string>;
+  private readonly createEntityId: () => string;
   private readonly createId: () => string;
   private readonly debounceMs: number;
   private readonly jobs = new Map<string, PlanningJob>();
@@ -164,6 +156,9 @@ export class PlanningService {
     dependencies: PlanningServiceDependencies = {},
   ) {
     this.collectContext = dependencies.collectContext ?? collectRepositoryContext;
+    this.collectContextFingerprint = dependencies.collectContextFingerprint ??
+      collectRepositoryContextFingerprint;
+    this.createEntityId = dependencies.createEntityId ?? (() => crypto.randomUUID());
     this.createId = dependencies.createId ?? (() => crypto.randomUUID());
     this.debounceMs = dependencies.debounceMs ?? 500;
     this.now = dependencies.now ?? (() => new Date());
@@ -269,10 +264,81 @@ export class PlanningService {
       throw new Error("The Inbox exceeds the 300,000 character planning limit");
     }
 
-    const context = await this.collectContext(project);
+    const basePlan = this.store.listPlans(project.worktreeId)[0] ?? null;
+    const storedBasePlan = basePlan
+      ? this.store.getPlan(basePlan.id, project.worktreeId)
+      : null;
+    let context: RepositoryContextSnapshot;
+    if (basePlan?.contextFingerprint && storedBasePlan) {
+      let currentFingerprint: string | null = null;
+      try {
+        currentFingerprint = await this.collectContextFingerprint(project);
+      } catch {
+        currentFingerprint = null;
+      }
+      context = currentFingerprint === basePlan.contextFingerprint
+        ? storedBasePlan.context
+        : await this.collectContext(project);
+    } else {
+      context = await this.collectContext(project);
+    }
+    if (this.stopped) {
+      return;
+    }
+    const contextFingerprint = fingerprintRepositoryContext(context);
+    const currentProject: WorktreeContext = {
+      ...project,
+      branch: context.project.branch,
+      head: context.project.head,
+      dirty: context.project.dirty,
+    };
+    const storedProject = this.store.getProject(project.repositoryId);
+    const storedWorktree = storedProject?.worktrees.find(
+      (worktree) => worktree.id === project.worktreeId,
+    );
+    if (
+      storedProject &&
+      storedWorktree &&
+      (
+        storedWorktree.branch !== currentProject.branch ||
+        storedWorktree.head !== currentProject.head ||
+        storedWorktree.dirty !== currentProject.dirty
+      )
+    ) {
+      this.store.saveProject({
+        ...storedProject,
+        worktrees: storedProject.worktrees.map((worktree) =>
+          worktree.id === currentProject.worktreeId
+            ? {
+                ...worktree,
+                branch: currentProject.branch,
+                head: currentProject.head,
+                dirty: currentProject.dirty,
+              }
+            : worktree
+        ),
+      });
+    }
+    const repositoryDispatches = this.store.listRepositoryDispatchLifecycle(
+      project.repositoryId,
+    );
+    const initialDispatchSignature = dispatchPlanningSignature(repositoryDispatches);
+    const lockedPackageLogicalIds = new Set(
+      repositoryDispatches
+        .filter((dispatch) =>
+          dispatch.mergedAt === null &&
+          !isDispatchRetryable(dispatch)
+        )
+        .map((dispatch) => dispatch.packageLogicalId),
+    );
+    const retiredPackageLogicalIds = new Set(
+      repositoryDispatches
+        .filter((dispatch) => dispatch.mergedAt !== null)
+        .map((dispatch) => dispatch.packageLogicalId),
+    );
     const plans = new Map<string, ReturnType<AppStore["getPlan"]>>();
-    const completedPackages = this.store
-      .listRepositoryDispatches(project.repositoryId)
+    const currentSourceIds = new Set(tasks.map((task) => task.id));
+    const completedPackages = repositoryDispatches
       .filter((dispatch) => dispatch.mergedAt !== null && dispatch.mergeCommit !== null)
       .flatMap((dispatch) => {
         const key = `${dispatch.planId}:${dispatch.baseWorktreeId}`;
@@ -280,48 +346,148 @@ export class PlanningService {
           plans.set(key, this.store.getPlan(dispatch.planId, dispatch.baseWorktreeId));
         }
         const stored = plans.get(key) ?? null;
-        const workPackage = stored?.plan.packages.find((item) => item.id === dispatch.packageId);
-        return workPackage && dispatch.mergeCommit
+        const workPackage = stored?.plan.packages.find(
+          (item) => item.logicalId === dispatch.packageLogicalId,
+        );
+        return workPackage &&
+            dispatch.mergeCommit &&
+            workPackage.sourceTaskIds.some((id) => currentSourceIds.has(id))
           ? [{
               commit: dispatch.mergeCommit,
+              requirementIds: workPackage.requirementIds,
               sourceTaskIds: workPackage.sourceTaskIds,
               title: workPackage.title,
             }]
           : [];
       });
-    const generated = await this.generator.generate({
-      project,
-      tasks,
-      context,
-      completedPackages,
-    });
+    const baseSources = new Map(
+      basePlan?.sourceTasks.map((task) => [task.id, task.updatedAt]) ?? [],
+    );
+    const taskVersions = new Map(tasks.map((task) => [task.id, task.updatedAt]));
+    const newTasks = tasks.filter((task) => !baseSources.has(task.id));
+    const hasOnlyAdditions = basePlan !== null &&
+      basePlan.sourceTasks.every((task) => taskVersions.get(task.id) === task.updatedAt) &&
+      basePlan.sourceTasks.length + newTasks.length === tasks.length;
+    const canIncrement = basePlan !== null &&
+      basePlan.contextFingerprint === contextFingerprint &&
+      basePlan.incrementalDepth < MAX_INCREMENTAL_DEPTH &&
+      hasOnlyAdditions &&
+      newTasks.length > 0 &&
+      newTasks.length <= MAX_INCREMENTAL_TASKS &&
+      newTasks.reduce((total, task) => total + task.content.length, 0) <=
+        MAX_INCREMENTAL_INPUT_CHARACTERS;
+
+    let record: PlanRecord | null = null;
+    let threadId = "";
+    if (canIncrement) {
+      const generated = await this.generator.generateIncremental({
+        project: currentProject,
+        newTasks,
+        basePlan,
+        candidates: selectCandidatePackages(basePlan, newTasks),
+        compactContext: compactRepositoryContext(context),
+        lockedPackageLogicalIds: [...lockedPackageLogicalIds],
+      });
+      if (this.stopped) {
+        return;
+      }
+      try {
+        const patch = incrementalPlanSchema.parse(generated.output);
+        if (patch.decision === "patch") {
+          record = applyIncrementalPlan({
+            basePlan,
+            contextFiles: context.files.map((file) => file.path),
+            contextFingerprint,
+            createId: this.createEntityId,
+            createdAt: this.now().toISOString(),
+            lockedPackageLogicalIds,
+            model: generated.model,
+            newTasks,
+            patch,
+            planId: this.createId(),
+            project: currentProject,
+          });
+          threadId = generated.threadId;
+        }
+      } catch (error) {
+        console.warn(
+          `Incremental planning fell back to a full reconciliation: ${errorMessage(error)}`,
+        );
+        record = null;
+      }
+    }
+    if (!record) {
+      if (this.stopped) {
+        return;
+      }
+      const lockedPackages = (basePlan?.packages ?? []).filter((workPackage) =>
+        lockedPackageLogicalIds.has(workPackage.logicalId) &&
+        workPackage.sourceTaskIds.every((id) => currentSourceIds.has(id))
+      );
+      const effectiveLockedPackageLogicalIds = new Set(
+        lockedPackages.map((workPackage) => workPackage.logicalId),
+      );
+      const nonReusablePackageLogicalIds = new Set([
+        ...retiredPackageLogicalIds,
+        ...[...lockedPackageLogicalIds].filter(
+          (logicalId) => !effectiveLockedPackageLogicalIds.has(logicalId),
+        ),
+      ]);
+      const generated = await this.generator.generate({
+        project: currentProject,
+        tasks,
+        context,
+        basePlan,
+        lockedPackages,
+        completedPackages,
+      });
+      const plan = generatedPlanSchema.parse(generated.output);
+      record = materializeFullPlan({
+        basePlan,
+        contextFiles: context.files.map((file) => file.path),
+        contextFingerprint,
+        createId: this.createEntityId,
+        createdAt: this.now().toISOString(),
+        generated: plan,
+        lockedPackageLogicalIds: effectiveLockedPackageLogicalIds,
+        model: generated.model,
+        nonReusablePackageLogicalIds,
+        planId: this.createId(),
+        project: currentProject,
+        tasks,
+      });
+      threadId = generated.threadId;
+    }
     if (this.stopped) {
       return;
     }
-    const plan = generatedPlanSchema.parse(generated.output);
-    validatePackages(plan.packages, new Set(tasks.map((task) => task.id)));
     if (taskSignature(this.store.listTasks(project.repositoryId)) !== signature) {
       return;
     }
-
-    const record: PlanRecord = {
-      schemaVersion: 1,
-      id: this.createId(),
-      repositoryId: project.repositoryId,
-      worktreeId: project.worktreeId,
-      worktreePath: project.root,
-      repositoryHead: project.head,
-      repositoryDirty: project.dirty,
-      title: plan.title,
-      summary: plan.summary,
-      sourceTasks: tasks.map(({ id, content, updatedAt }) => ({ id, content, updatedAt })),
-      contextFiles: context.files.map((file) => file.path),
-      packages: plan.packages,
-      risks: plan.risks,
-      model: generated.model,
-      createdAt: this.now().toISOString(),
-    };
-    this.store.recordPlan(record, context, generated.threadId);
+    if (
+      dispatchPlanningSignature(
+        this.store.listRepositoryDispatchLifecycle(project.repositoryId),
+      ) !== initialDispatchSignature
+    ) {
+      this.request(registered);
+      return;
+    }
+    let latestContextFingerprint: string;
+    try {
+      latestContextFingerprint = await this.collectContextFingerprint(project);
+    } catch {
+      latestContextFingerprint = fingerprintRepositoryContext(
+        await this.collectContext(project),
+      );
+    }
+    if (this.stopped) {
+      return;
+    }
+    if (latestContextFingerprint !== contextFingerprint) {
+      this.request(registered);
+      return;
+    }
+    this.store.recordPlan(record, context, threadId);
   }
 
   private publish(): void {

@@ -14,25 +14,33 @@ const project: WorktreeContext = {
 
 const workPackage: WorkPackage = {
   id: "package",
+  logicalId: "logical-package",
   title: "Implement package",
   summary: "One cohesive package.",
   commitMessage: "feat: implement package",
   executionMode: "parallel",
   dependsOn: [],
+  requirementIds: ["requirement-1"],
   sourceTaskIds: ["79d4df1f-8e76-43ce-86dd-0ee1526ee935"],
   likelyFiles: ["src/index.ts"],
   tasks: [{
+    id: "plan-item-1",
     title: "Implement behavior",
     description: "Implement the requested behavior.",
     prompt: "Implement the behavior with tests.",
     acceptanceCriteria: ["Tests pass"],
+    requirementIds: ["requirement-1"],
     sourceTaskIds: ["79d4df1f-8e76-43ce-86dd-0ee1526ee935"],
   }],
 };
 
 const plan: PlanRecord = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   id: "48f60b2f-0535-49aa-805d-171e9863be27",
+  parentPlanId: null,
+  generationMode: "full",
+  contextFingerprint: "context-1",
+  incrementalDepth: 0,
   repositoryId: project.repositoryId,
   worktreeId: project.worktreeId,
   worktreePath: project.root,
@@ -44,6 +52,12 @@ const plan: PlanRecord = {
     id: workPackage.sourceTaskIds[0]!,
     content: "Implement behavior",
     updatedAt: "2026-07-16T12:00:00.000Z",
+  }],
+  requirements: [{
+    id: "requirement-1",
+    sourceTaskId: workPackage.sourceTaskIds[0]!,
+    title: "Implement behavior",
+    description: "Implement the requested behavior.",
   }],
   contextFiles: [],
   packages: [workPackage],

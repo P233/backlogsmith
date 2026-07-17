@@ -120,6 +120,7 @@ describe("AppStore", () => {
       planId: "48f60b2f-0535-49aa-805d-171e9863be27",
       planTitle: "Recovery plan",
       packageId: "recovery",
+      packageLogicalId: "logical-recovery",
       packageTitle: "Recovery",
       repositoryHead: "abc123",
       items: [],

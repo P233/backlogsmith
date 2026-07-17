@@ -395,7 +395,7 @@ export class AppStore {
         `SELECT repository_id, worktree_id, project_path, plan_json
          FROM plans
          WHERE worktree_id = ?
-         ORDER BY created_at DESC, id DESC
+         ORDER BY created_at DESC, rowid DESC
          LIMIT 20`,
       )
       .all(worktreeId)
@@ -463,7 +463,7 @@ export class AppStore {
         `SELECT id, repository_id, worktree_id, project_path, dispatch_json
          FROM dispatches
          WHERE worktree_id = ?
-         ORDER BY created_at DESC, id DESC
+         ORDER BY created_at DESC, rowid DESC
          LIMIT 50`,
       )
       .all(worktreeId)
@@ -477,8 +477,21 @@ export class AppStore {
         `SELECT id, repository_id, worktree_id, project_path, dispatch_json
          FROM dispatches
          WHERE repository_id = ?
-         ORDER BY created_at DESC, id DESC
+         ORDER BY created_at DESC, rowid DESC
          LIMIT 100`,
+      )
+      .all(repositoryId)
+      .map(mapDispatch)
+      .filter((dispatch): dispatch is DispatchRecord => dispatch !== null);
+  }
+
+  listRepositoryDispatchLifecycle(repositoryId: string): DispatchRecord[] {
+    return this.database
+      .query<DispatchRow, [string]>(
+        `SELECT id, repository_id, worktree_id, project_path, dispatch_json
+         FROM dispatches
+         WHERE repository_id = ?
+         ORDER BY created_at DESC, rowid DESC`,
       )
       .all(repositoryId)
       .map(mapDispatch)
@@ -502,7 +515,7 @@ export class AppStore {
         `SELECT id, repository_id, worktree_id, project_path, dispatch_json
          FROM dispatches
          WHERE status IN ('starting', 'running', 'cancelling')
-         ORDER BY created_at DESC, id DESC
+         ORDER BY created_at DESC, rowid DESC
          LIMIT 1`,
       )
       .get();
@@ -515,7 +528,7 @@ export class AppStore {
         `SELECT id, repository_id, worktree_id, project_path, dispatch_json
          FROM dispatches
          WHERE status IN ('starting', 'running', 'cancelling')
-         ORDER BY created_at DESC, id DESC`,
+         ORDER BY created_at DESC, rowid DESC`,
       )
       .all()
       .map(mapDispatch)

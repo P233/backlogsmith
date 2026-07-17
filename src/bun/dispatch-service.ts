@@ -169,7 +169,13 @@ export class DispatchService {
       throw new Error("BacklogSmith is shutting down");
     }
     const parsed = startDispatchSchema.parse(input);
-    const key = `${parsed.planId}:${parsed.packageId}`;
+    const stored = this.store.getPlan(parsed.planId, registered.selected.worktreeId);
+    const packageLogicalId = stored?.plan.packages.find(
+      (item) => item.id === parsed.packageId,
+    )?.logicalId;
+    const key = packageLogicalId
+      ? `${registered.selected.repositoryId}:${packageLogicalId}`
+      : `${parsed.planId}:${parsed.packageId}`;
     if (this.activeStarts.has(key)) {
       throw new Error("This work package is already starting");
     }
@@ -276,21 +282,27 @@ export class DispatchService {
     if (!workPackage) {
       throw new Error("The selected work package no longer exists");
     }
-    const mergedPackageIds = new Set(
+    const mergedPackageLogicalIds = new Set(
       this.store
-        .listRepositoryDispatches(project.repositoryId)
-        .filter((dispatch) => dispatch.planId === planId && dispatch.mergedAt !== null)
-        .map((dispatch) => dispatch.packageId),
+        .listRepositoryDispatchLifecycle(project.repositoryId)
+        .filter((dispatch) => dispatch.mergedAt !== null)
+        .map((dispatch) => dispatch.packageLogicalId),
     );
-    if (workPackage.dependsOn.some((id) => !mergedPackageIds.has(id))) {
+    const dependencies = workPackage.dependsOn.map((id) =>
+      stored.plan.packages.find((item) => item.id === id)
+    );
+    if (
+      dependencies.some((item) =>
+        !item || !mergedPackageLogicalIds.has(item.logicalId)
+      )
+    ) {
       throw new Error("Merge this package's dependencies before dispatching it");
     }
     if (
       this.store
-        .listRepositoryDispatches(project.repositoryId)
+        .listRepositoryDispatchLifecycle(project.repositoryId)
         .some((dispatch) =>
-          dispatch.planId === planId &&
-          dispatch.packageId === packageId &&
+          dispatch.packageLogicalId === workPackage.logicalId &&
           !isDispatchRetryable(dispatch)
         )
     ) {
@@ -333,6 +345,7 @@ export class DispatchService {
       planId: stored.plan.id,
       planTitle: stored.plan.title,
       packageId: workPackage.id,
+      packageLogicalId: workPackage.logicalId,
       packageTitle: workPackage.title,
       repositoryHead: project.head,
       items: workPackage.tasks.map((item, index) => ({
@@ -513,22 +526,42 @@ export class DispatchService {
   }
 
   private completeCoveredInputs(dispatch: DispatchRecord): void {
-    const stored = this.store.getPlan(dispatch.planId, dispatch.baseWorktreeId);
-    if (!stored) {
+    const plan = this.store
+      .listPlans(dispatch.baseWorktreeId)
+      .find((item) =>
+        item.packages.some((workPackage) =>
+          workPackage.logicalId === dispatch.packageLogicalId
+        )
+      ) ?? this.store.getPlan(dispatch.planId, dispatch.baseWorktreeId)?.plan;
+    if (!plan) {
       return;
     }
-    const mergedPackageIds = new Set(
+    const mergedPackageLogicalIds = new Set(
       this.store
-        .listRepositoryDispatches(dispatch.repositoryId)
-        .filter((item) => item.planId === dispatch.planId && item.mergedAt !== null)
-        .map((item) => item.packageId),
+        .listRepositoryDispatchLifecycle(dispatch.repositoryId)
+        .filter((item) => item.mergedAt !== null)
+        .map((item) => item.packageLogicalId),
+    );
+    const completedRequirementIds = new Set(
+      plan.requirements
+        .filter((requirement) => {
+          const packageLogicalIds = plan.packages
+            .filter((item) => item.requirementIds.includes(requirement.id))
+            .map((item) => item.logicalId);
+          return packageLogicalIds.length > 0 &&
+            packageLogicalIds.every((id) => mergedPackageLogicalIds.has(id));
+        })
+        .map((item) => item.id),
     );
     const timestamp = this.now().toISOString();
-    for (const source of stored.plan.sourceTasks) {
-      const packageIds = stored.plan.packages
-        .filter((item) => item.sourceTaskIds.includes(source.id))
+    for (const source of plan.sourceTasks) {
+      const requirementIds = plan.requirements
+        .filter((item) => item.sourceTaskId === source.id)
         .map((item) => item.id);
-      if (packageIds.length > 0 && packageIds.every((id) => mergedPackageIds.has(id))) {
+      if (
+        requirementIds.length > 0 &&
+        requirementIds.every((id) => completedRequirementIds.has(id))
+      ) {
         this.store.setTaskStatus(source.id, dispatch.repositoryId, "done", timestamp);
       }
     }

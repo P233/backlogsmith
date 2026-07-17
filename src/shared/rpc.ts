@@ -86,11 +86,20 @@ export interface PlanSourceTask {
   updatedAt: string;
 }
 
+export interface PlanRequirement {
+  id: string;
+  sourceTaskId: string;
+  title: string;
+  description: string;
+}
+
 export interface PlanItem {
+  id: string;
   title: string;
   description: string;
   prompt: string;
   acceptanceCriteria: string[];
+  requirementIds: string[];
   sourceTaskIds: string[];
 }
 
@@ -98,19 +107,27 @@ export type PackageExecutionMode = "sequential" | "parallel";
 
 export interface WorkPackage {
   id: string;
+  logicalId: string;
   title: string;
   summary: string;
   commitMessage: string;
   executionMode: PackageExecutionMode;
   dependsOn: string[];
+  requirementIds: string[];
   sourceTaskIds: string[];
   likelyFiles: string[];
   tasks: PlanItem[];
 }
 
+export type PlanGenerationMode = "full" | "incremental";
+
 export interface PlanRecord {
-  schemaVersion: 1;
+  schemaVersion: 2;
   id: string;
+  parentPlanId: string | null;
+  generationMode: PlanGenerationMode;
+  contextFingerprint: string;
+  incrementalDepth: number;
   repositoryId: string;
   worktreeId: string;
   worktreePath: string;
@@ -119,6 +136,7 @@ export interface PlanRecord {
   title: string;
   summary: string;
   sourceTasks: PlanSourceTask[];
+  requirements: PlanRequirement[];
   contextFiles: string[];
   packages: WorkPackage[];
   risks: string[];
@@ -165,6 +183,7 @@ export interface DispatchRecord {
   planId: string;
   planTitle: string;
   packageId: string;
+  packageLogicalId: string;
   packageTitle: string;
   repositoryHead: string;
   items: DispatchItem[];

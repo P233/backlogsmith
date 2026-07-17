@@ -41,28 +41,51 @@ for (const task of tasks) {
   store.createTask(task, registered.selected.root);
 }
 
-try {
-  const plan = await new Promise<ReturnType<AppStore["listPlans"]>[number]>((resolve, reject) => {
+async function waitForPlanCount(count: number) {
+  return await new Promise<ReturnType<AppStore["listPlans"]>[number]>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("Planning timed out")), 5 * 60_000);
     service.setListener(() => {
       const state = service.getState(registered.selected.worktreeId);
-      const latest = store.listPlans(registered.selected.worktreeId)[0];
+      const plans = store.listPlans(registered.selected.worktreeId);
       if (state.status === "failed") {
         clearTimeout(timeout);
         reject(new Error(state.error ?? "Planning failed"));
-      } else if (state.status === "idle" && latest) {
+      } else if (state.status === "idle" && plans.length >= count && plans[0]) {
         clearTimeout(timeout);
-        resolve(latest);
+        resolve(plans[0]);
       }
     });
     service.request(registered);
   });
+}
+
+try {
+  const initialPlan = await waitForPlanCount(1);
+  const incrementalTask: TaskItem = {
+    id: crypto.randomUUID(),
+    repositoryId: registered.project.repository.id,
+    content:
+      "Small supplement to the saved plan history work: show each saved plan's creation time in the same history detail surface.",
+    status: "inbox",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  store.createTask(incrementalTask, registered.selected.root);
+  const plan = await waitForPlanCount(2);
+  if (plan.generationMode !== "incremental") {
+    throw new Error("The bounded follow-up did not produce an incremental plan revision");
+  }
   console.log(JSON.stringify({
     repository: registered.selected.name,
     head: plan.repositoryHead,
     dirty: plan.repositoryDirty,
     model: plan.model,
     title: plan.title,
+    initialPlanId: initialPlan.id,
+    parentPlanId: plan.parentPlanId,
+    generationMode: plan.generationMode,
+    incrementalDepth: plan.incrementalDepth,
+    requirementCount: plan.requirements.length,
     packages: plan.packages.map((item) => ({
       title: item.title,
       sourceInputCount: item.sourceTaskIds.length,
