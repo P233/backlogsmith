@@ -6,15 +6,18 @@ import {
   type PlanningState,
   type WorkPackage,
 } from "../shared/rpc";
+import type { PackageViewModel } from "./package-view-model";
 
 interface PlanViewProps {
   busy: boolean;
   busyPackageId: string | null;
-  dispatches: DispatchRecord[];
+  inspectedPackageLogicalId: string | null;
   onDispatch: (workPackage: WorkPackage) => Promise<void>;
+  onInspect: (workPackage: WorkPackage) => void;
   onMerge: (dispatch: DispatchRecord) => Promise<void>;
   onReplan: () => Promise<void>;
   onReview: (dispatch: DispatchRecord) => void;
+  packageRows: PackageViewModel[];
   plan: PlanRecord;
   planning: PlanningState;
 }
@@ -22,74 +25,48 @@ interface PlanViewProps {
 export const PlanView = memo(function PlanView({
   busy,
   busyPackageId,
-  dispatches,
+  inspectedPackageLogicalId,
   onDispatch,
+  onInspect,
   onMerge,
   onReplan,
   onReview,
+  packageRows,
   plan,
   planning,
 }: PlanViewProps) {
-  const sources = useMemo(
-    () => new Map(plan.sourceTasks.map((task) => [task.id, task.content])),
-    [plan.sourceTasks],
-  );
-  const packageDispatches = useMemo(
-    () => {
-      const latest = new Map<string, DispatchRecord>();
-      for (const dispatch of dispatches) {
-        if (!latest.has(dispatch.packageLogicalId)) {
-          latest.set(dispatch.packageLogicalId, dispatch);
-        }
-      }
-      return latest;
-    },
-    [dispatches],
-  );
-  const mergedPackageLogicalIds = useMemo(
-    () => new Set(
-      dispatches
-        .filter((dispatch) => dispatch.mergedAt !== null)
-        .map((dispatch) => dispatch.packageLogicalId),
-    ),
-    [dispatches],
-  );
-  const logicalIdByPackageId = useMemo(
-    () => new Map(plan.packages.map((item) => [item.id, item.logicalId])),
+  const packageTitleById = useMemo(
+    () => new Map(plan.packages.map((workPackage, index) => [
+      workPackage.id,
+      `${String(index + 1).padStart(2, "0")} · ${workPackage.title}`,
+    ])),
     [plan.packages],
   );
+  const planStats = useMemo(() => ({
+    active: packageRows.filter(({ dispatch }) =>
+      dispatch?.status === "starting" ||
+      dispatch?.status === "running" ||
+      dispatch?.status === "cancelling"
+    ).length,
+    ready: packageRows.filter(({ dispatch }) => dispatch?.mergeStatus === "ready").length,
+  }), [packageRows]);
+  const planningLabel = planning.status === "scheduled"
+    ? "Plan update queued"
+    : planning.status === "running"
+      ? "Recompiling plan"
+      : planning.status === "failed"
+        ? "Planning failed"
+        : "Plan is current";
 
   return (
     <section className="bs-plan" aria-labelledby="plan-heading">
       <header className="bs-plan__header">
-        <div>
-          <span className="bs-section-label">Current execution plan</span>
+        <div className="bs-plan__heading">
+          <span className="bs-section-label">{planningLabel}</span>
           <h2 id="plan-heading">{plan.title}</h2>
           <p>{plan.summary}</p>
         </div>
-        <div className="bs-plan__sidebar">
-          <dl className="bs-plan__metadata">
-            <div>
-              <dt>Model</dt>
-              <dd>{plan.model}</dd>
-            </div>
-            <div>
-              <dt>Repository</dt>
-              <dd>{plan.repositoryHead.slice(0, 8)}{plan.repositoryDirty ? " · dirty" : " · clean"}</dd>
-            </div>
-            <div>
-              <dt>Packages</dt>
-              <dd>{plan.packages.length}</dd>
-            </div>
-            <div>
-              <dt>Revision</dt>
-              <dd>
-                {plan.generationMode === "incremental"
-                  ? `Incremental ${plan.incrementalDepth}`
-                  : "Full reconciliation"}
-              </dd>
-            </div>
-          </dl>
+        <div className="bs-plan__toolbar">
           <button
             className="bs-button bs-button--secondary"
             type="button"
@@ -98,18 +75,32 @@ export const PlanView = memo(function PlanView({
           >
             {planning.status === "running" || planning.status === "scheduled"
               ? "Replanning…"
-              : "Replan now"}
+              : "Replan"}
           </button>
+          <div className="bs-plan__metrics" aria-label="Plan summary">
+            <span><strong>{plan.packages.length}</strong> packages</span>
+            {planStats.active > 0 ? (
+              <span data-status="running"><strong>{planStats.active}</strong> active</span>
+            ) : null}
+            {planStats.ready > 0 ? (
+              <span data-status="ready"><strong>{planStats.ready}</strong> ready</span>
+            ) : null}
+          </div>
         </div>
       </header>
 
+      {planning.error ? (
+        <div className="bs-plan__planning-error" role="alert">{planning.error}</div>
+      ) : null}
+
       <div className="bs-package-list">
-        {plan.packages.map((workPackage, index) => {
-          const dispatch = packageDispatches.get(workPackage.logicalId);
-          const dependenciesReady = workPackage.dependsOn.every((id) => {
-            const logicalId = logicalIdByPackageId.get(id);
-            return logicalId ? mergedPackageLogicalIds.has(logicalId) : false;
-          });
+        {packageRows.map(({
+          dependenciesReady,
+          dispatch,
+          displayState,
+          index,
+          workPackage,
+        }) => {
           const active = dispatch?.status === "starting" ||
             dispatch?.status === "running" ||
             dispatch?.status === "cancelling";
@@ -117,41 +108,89 @@ export const PlanView = memo(function PlanView({
           const readyToMerge = dispatch?.mergeStatus === "ready";
           const reviewAvailable = Boolean(dispatch?.threadId);
           const alreadyDispatched = dispatch && !retryable;
+          const inspected = inspectedPackageLogicalId === workPackage.logicalId;
+          const dependencyTitles = workPackage.dependsOn.map(
+            (id) => packageTitleById.get(id) ?? id,
+          );
           const dispatchLabel = busyPackageId === workPackage.id
             ? "Creating worktree…"
             : !dispatch
-              ? "Dispatch package"
+              ? "Dispatch"
               : retryable
-                ? "Retry dispatch"
+                ? "Retry"
                 : dispatch.mergedAt
                   ? "Merged"
-                  : dispatch.mergeStatus === "ready"
-                    ? "Ready to merge"
+                  : readyToMerge
+                    ? "Merge"
                     : "Dispatched";
+
           return (
             <article
               className="bs-package"
               data-mode={workPackage.executionMode}
+              data-selected={inspected}
+              data-status={displayState.tone}
               key={workPackage.logicalId}
             >
-              <header className="bs-package__header">
-                <div className="bs-package__index" aria-hidden="true">
-                  {String(index + 1).padStart(2, "0")}
-                </div>
-                <div className="bs-package__heading">
+              <div className="bs-package__body">
+                <header className="bs-package__heading">
                   <div className="bs-package__badges">
-                    <span>{workPackage.executionMode === "parallel" ? "Parallel" : "Sequential"}</span>
-                    <span>One worktree · one commit</span>
+                    <span
+                      className="bs-package__index"
+                      aria-label={`Package ${index + 1}`}
+                    >
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+                    <span data-status={displayState.tone}>{displayState.label}</span>
+                    {plan.repositoryDirty ? (
+                      <span data-status="warn">Base worktree dirty</span>
+                    ) : null}
                   </div>
                   <h3>{workPackage.title}</h3>
                   <p>{workPackage.summary}</p>
-                </div>
-                <div className="bs-package__dispatch">
+                </header>
+                <div className="bs-package__facts" aria-label="Package summary">
+                  <span>{workPackage.tasks.length} tasks</span>
+                  <span>{workPackage.executionMode}</span>
+                  {dependencyTitles.length > 0 ? (
+                    <span title={dependencyTitles.join(", ")}>
+                      Depends on {dependencyTitles.join(", ")}
+                    </span>
+                  ) : (
+                    <span>No dependencies</span>
+                  )}
                   {dispatch ? (
-                    <div className="bs-package__dispatch-state">
-                      <span data-status={dispatch.status}>{dispatch.status}</span>
-                      <small title={dispatch.worktreePath}>{dispatch.branch}</small>
-                    </div>
+                    <span title={dispatch.worktreePath}>{dispatch.branch}</span>
+                  ) : null}
+                </div>
+                {!dependenciesReady ? (
+                  <p className="bs-package__dependency-note">Merge dependencies first</p>
+                ) : null}
+              </div>
+              <div className="bs-package__actions">
+                <div>
+                  <button
+                    className="bs-button bs-button--ghost"
+                    type="button"
+                    aria-controls="package-inspector"
+                    aria-expanded={inspected}
+                    onClick={() => onInspect(workPackage)}
+                  >
+                    Details
+                  </button>
+                  {dispatch && reviewAvailable ? (
+                    <button
+                      className="bs-button bs-button--secondary"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onReview(dispatch)}
+                    >
+                      {dispatch.review?.status === "running"
+                        ? "Reviewing…"
+                        : active
+                          ? "Run details"
+                          : "Review"}
+                    </button>
                   ) : null}
                   <button
                     className="bs-button bs-button--primary"
@@ -171,87 +210,23 @@ export const PlanView = memo(function PlanView({
                       }
                     }}
                   >
-                    {readyToMerge ? "Merge into base" : dispatchLabel}
+                    {dispatch && readyToMerge ? "Merge" : dispatchLabel}
                   </button>
-                  {dispatch && reviewAvailable ? (
-                    <button
-                      className="bs-button bs-button--secondary"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onReview(dispatch)}
-                    >
-                      {dispatch.review?.status === "running"
-                        ? "Reviewing…"
-                        : active
-                          ? "Package details"
-                          : "Review report"}
-                    </button>
-                  ) : null}
-                  {!dependenciesReady ? <small>Merge dependencies first</small> : null}
-                  {plan.repositoryDirty ? <small>Base worktree must be clean</small> : null}
                 </div>
-              </header>
-
-              <dl className="bs-package__metadata">
-                <div>
-                  <dt>Commit</dt>
-                  <dd>{workPackage.commitMessage}</dd>
-                </div>
-                <div>
-                  <dt>Depends on</dt>
-                  <dd>{workPackage.dependsOn.length > 0 ? workPackage.dependsOn.join(", ") : "None"}</dd>
-                </div>
-                <div>
-                  <dt>Likely files</dt>
-                  <dd>{workPackage.likelyFiles.length > 0 ? workPackage.likelyFiles.join(", ") : "Discover during execution"}</dd>
-                </div>
-              </dl>
-
-              <div className="bs-package__sources" aria-label="Source Inbox entries">
-                {workPackage.sourceTaskIds.map((id) => (
-                  <span key={id}>{sources.get(id) ?? "Unknown source input"}</span>
-                ))}
               </div>
-
-              <ol className="bs-package__tasks">
-                {workPackage.tasks.map((task, taskIndex) => (
-                  <li key={task.id}>
-                    <article className="bs-plan-item">
-                      <div className="bs-plan-item__rail">
-                        <div className="bs-plan-item__order" aria-hidden="true">
-                          {String(taskIndex + 1).padStart(2, "0")}
-                        </div>
-                      </div>
-                      <div className="bs-plan-item__body">
-                        <h4>{task.title}</h4>
-                        <p className="bs-plan-item__description">{task.description}</p>
-                        <details className="bs-plan-item__prompt">
-                          <summary>Codex prompt</summary>
-                          <p>{task.prompt}</p>
-                        </details>
-                        <div className="bs-plan-item__acceptance">
-                          <h5>Acceptance criteria</h5>
-                          <ul>
-                            {task.acceptanceCriteria.map((criterion) => (
-                              <li key={criterion}>{criterion}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      </div>
-                    </article>
-                  </li>
-                ))}
-              </ol>
             </article>
           );
         })}
       </div>
 
       {plan.risks.length > 0 ? (
-        <aside className="bs-plan__risks" aria-label="Planning risks">
-          <h3>Risks and assumptions</h3>
+        <details className="bs-plan__risks">
+          <summary>
+            Risks and assumptions
+            <span>{plan.risks.length}</span>
+          </summary>
           <ul>{plan.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul>
-        </aside>
+        </details>
       ) : null}
     </section>
   );

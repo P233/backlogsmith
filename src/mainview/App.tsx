@@ -10,6 +10,8 @@ import type {
 import { desktopApi } from "./desktop";
 import { DispatchReviewView } from "./DispatchReviewView";
 import { HistorySidebar } from "./HistorySidebar";
+import { PackageInspector } from "./PackageInspector";
+import { buildPackageViewModels } from "./package-view-model";
 import { PlanView } from "./PlanView";
 import { ProjectSidebar } from "./ProjectSidebar";
 import { TaskComposer } from "./TaskComposer";
@@ -21,6 +23,11 @@ const statusLabels = {
   warn: "Warning",
   fail: "Failed",
 } as const;
+
+type WorkspacePanelState =
+  | { kind: "history" }
+  | { kind: "package"; logicalId: string; repositoryId: string }
+  | null;
 
 function CheckCard({ check }: { check: ValidationCheck }) {
   return (
@@ -44,12 +51,23 @@ function App() {
   const [discovering, setDiscovering] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [workspacePanel, setWorkspacePanel] = useState<WorkspacePanelState>(null);
   const [selectedReviewDispatchId, setSelectedReviewDispatchId] = useState<string | null>(null);
   const historyToggleRef = useRef<HTMLButtonElement>(null);
   const initialRequestStartedRef = useRef(false);
+  const panelReturnFocusRef = useRef<HTMLElement | null>(null);
   const projectNavigationInFlightRef = useRef(false);
   const reviewReturnFocusRef = useRef<HTMLElement | null>(null);
+
+  const closeWorkspacePanel = useCallback(() => {
+    setWorkspacePanel(null);
+    window.requestAnimationFrame(() => {
+      const returnTarget = panelReturnFocusRef.current;
+      if (returnTarget?.isConnected) {
+        returnTarget.focus();
+      }
+    });
+  }, []);
 
   const refreshProjects = useCallback(async () => {
     if (projectNavigationInFlightRef.current) {
@@ -74,6 +92,7 @@ function App() {
       return;
     }
     projectNavigationInFlightRef.current = true;
+    setWorkspacePanel(null);
     setError(null);
     setBusyAction(action);
     try {
@@ -136,18 +155,17 @@ function App() {
   }, [refreshProjects]);
 
   useEffect(() => {
-    if (!historyOpen) {
+    if (!workspacePanel) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setHistoryOpen(false);
-        historyToggleRef.current?.focus();
+        closeWorkspacePanel();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [historyOpen]);
+  }, [closeWorkspacePanel, workspacePanel]);
 
   const validationChecks = useMemo(
     () => validation
@@ -156,6 +174,7 @@ function App() {
     [validation],
   );
   const workspace = application?.workspace ?? null;
+  const selectedRepositoryId = workspace?.project.repositoryId ?? null;
   const planning = application?.planning ?? { status: "idle" as const, requestedAt: null, error: null };
   const inboxTasks = useMemo(
     () => workspace?.tasks.filter((task) => task.status === "inbox") ?? [],
@@ -174,10 +193,21 @@ function App() {
         ]
       : active;
   }, [application?.activeDispatches, workspace]);
+  const packageRows = useMemo(
+    () => currentPlan ? buildPackageViewModels(currentPlan, visibleDispatches) : [],
+    [currentPlan, visibleDispatches],
+  );
+  const inspectedPackageRow = workspacePanel?.kind === "package" &&
+      workspacePanel.repositoryId === currentPlan?.repositoryId
+    ? packageRows.find(
+        ({ workPackage }) => workPackage.logicalId === workspacePanel.logicalId,
+      ) ?? null
+    : null;
   const selectedReviewDispatch = useMemo(
     () => visibleDispatches.find((dispatch) => dispatch.id === selectedReviewDispatchId) ?? null,
     [selectedReviewDispatchId, visibleDispatches],
   );
+  const historyOpen = workspacePanel?.kind === "history";
   const activeReviewCount = application?.activeReviewCount ?? 0;
   const isBusy = busyAction !== null;
   const projectNavigationBusy = busyAction === "load" || busyAction === "select-worktree";
@@ -192,8 +222,14 @@ function App() {
     }
   }, [selectedReviewDispatch, selectedReviewDispatchId]);
 
+  useEffect(() => {
+    if (workspacePanel?.kind === "package" && !inspectedPackageRow) {
+      setWorkspacePanel(null);
+    }
+  }, [inspectedPackageRow, workspacePanel]);
+
   const createTask = useCallback(async (content: string): Promise<boolean> => {
-    if (!workspace) {
+    if (!selectedRepositoryId) {
       setError("Open a repository before adding requirements");
       return false;
     }
@@ -208,7 +244,7 @@ function App() {
     } finally {
       setBusyAction(null);
     }
-  }, [workspace]);
+  }, [selectedRepositoryId]);
 
   async function toggleTask(task: TaskItem) {
     setError(null);
@@ -253,7 +289,7 @@ function App() {
   }, []);
 
   const dispatchPackage = useCallback(async (workPackage: WorkPackage) => {
-    if (!workspace || !currentPlan) {
+    if (!currentPlan) {
       return;
     }
     const approved = window.confirm(
@@ -271,7 +307,7 @@ function App() {
     } finally {
       setBusyAction(null);
     }
-  }, [currentPlan, workspace]);
+  }, [currentPlan]);
 
   async function cancelDispatch(dispatch: DispatchRecord) {
     if (!window.confirm("Cancel this running Codex task? Partial changes may remain.")) {
@@ -321,9 +357,29 @@ function App() {
     reviewReturnFocusRef.current = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
-    setHistoryOpen(false);
+    setWorkspacePanel(null);
     setSelectedReviewDispatchId(dispatch.id);
   }, []);
+
+  const inspectPackage = useCallback((workPackage: WorkPackage) => {
+    if (!selectedRepositoryId) {
+      return;
+    }
+    panelReturnFocusRef.current = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+    setWorkspacePanel((current) =>
+      current?.kind === "package" &&
+        current.repositoryId === selectedRepositoryId &&
+        current.logicalId === workPackage.logicalId
+        ? null
+        : {
+            kind: "package",
+            logicalId: workPackage.logicalId,
+            repositoryId: selectedRepositoryId,
+          }
+    );
+  }, [selectedRepositoryId]);
 
   const closeReview = useCallback(() => {
     setSelectedReviewDispatchId(null);
@@ -443,9 +499,19 @@ function App() {
       <main className="bs-main">
         <header className="bs-topbar electrobun-webkit-app-region-drag">
           <div className="bs-topbar__project">
-            <strong>{workspace?.project.name ?? "No project selected"}</strong>
-            <div>
-              <span>{workspace?.project.root ?? "Choose a project from the sidebar"}</span>
+            <div className="bs-topbar__identity">
+              <strong>{workspace?.project.name ?? "No project selected"}</strong>
+              {workspace ? (
+                <>
+                  <span className="bs-topbar__branch">{workspace.project.branch}</span>
+                  <span className="bs-topbar__revision">{workspace.project.head.slice(0, 8)}</span>
+                </>
+              ) : null}
+            </div>
+            <div className="bs-topbar__location">
+              <span title={workspace?.project.root}>
+                {workspace?.project.root ?? "Choose a project from the sidebar"}
+              </span>
               {workspace && workspace.worktrees.length > 1 ? (
                 <select
                   className="electrobun-webkit-app-region-no-drag"
@@ -469,15 +535,9 @@ function App() {
           </div>
           <div className="bs-topbar__status electrobun-webkit-app-region-no-drag">
             {workspace ? (
-              <>
-                <span className="bs-topbar__repository-detail">{workspace.project.branch}</span>
-                <span className="bs-topbar__repository-detail">
-                  {workspace.project.head.slice(0, 8)}
-                </span>
-                <span data-status={workspace.project.dirty ? "warn" : "pass"}>
-                  {workspace.project.dirty ? "Dirty" : "Clean"}
-                </span>
-              </>
+              <span data-status={workspace.project.dirty ? "warn" : "pass"}>
+                {workspace.project.dirty ? "Dirty" : "Clean"}
+              </span>
             ) : null}
             {planning.status !== "idle" ? (
               <span data-status={planning.status === "failed" ? "fail" : "running"}>
@@ -495,14 +555,22 @@ function App() {
               className="bs-history-toggle"
               data-active={historyOpen}
               type="button"
+              aria-label="Open workspace history"
               aria-controls="history-sidebar"
               aria-expanded={historyOpen}
-              onClick={() => setHistoryOpen((open) => !open)}
+              title="Workspace history"
+              onClick={() => {
+                panelReturnFocusRef.current = historyToggleRef.current;
+                if (historyOpen) {
+                  closeWorkspacePanel();
+                } else {
+                  setWorkspacePanel({ kind: "history" });
+                }
+              }}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M4 6h16M4 12h16M4 18h10" />
               </svg>
-              History
               <span>{(workspace?.tasks.length ?? 0) + visibleDispatches.length}</span>
             </button>
             <details className="bs-status-panel">
@@ -563,12 +631,9 @@ function App() {
               />
             ) : (
               <section className="bs-dashboard" aria-labelledby="dashboard-heading">
-                <header className="bs-region-header">
-                  <div>
-                    <span className="bs-section-label">Workspace</span>
-                    <h1 id="dashboard-heading">Dashboard</h1>
-                  </div>
-                  {workspace && inboxTasks.length > 0 ? (
+                <h1 className="bs-visually-hidden" id="dashboard-heading">Dashboard</h1>
+                {!currentPlan && workspace && inboxTasks.length > 0 ? (
+                  <header className="bs-region-header">
                     <div className="bs-planning-state" data-status={planning.status}>
                       <span>
                         {planning.status === "scheduled" && "Plan update queued"}
@@ -581,18 +646,24 @@ function App() {
                         <button type="button" onClick={() => void replan()}>Retry</button>
                       ) : null}
                     </div>
-                  ) : null}
-                </header>
+                  </header>
+                ) : null}
 
                 {currentPlan ? (
                   <PlanView
                     busy={isBusy && !projectNavigationBusy}
                     busyPackageId={busyPackageId}
-                    dispatches={visibleDispatches}
+                    inspectedPackageLogicalId={
+                      workspacePanel?.kind === "package"
+                        ? workspacePanel.logicalId
+                        : null
+                    }
                     onDispatch={dispatchPackage}
+                    onInspect={inspectPackage}
                     onMerge={mergeDispatch}
                     onReplan={replan}
                     onReview={showReview}
+                    packageRows={packageRows}
                     plan={currentPlan}
                     planning={planning}
                   />
@@ -610,15 +681,12 @@ function App() {
             )}
           </div>
 
-          {historyOpen ? (
+          {workspacePanel?.kind === "history" ? (
             <HistorySidebar
               busy={isBusy}
               dispatches={visibleDispatches}
               onCancel={(dispatch) => void cancelDispatch(dispatch)}
-              onClose={() => {
-                setHistoryOpen(false);
-                historyToggleRef.current?.focus();
-              }}
+              onClose={closeWorkspacePanel}
               onCopyThread={(dispatch) => void copyCodexTaskId(dispatch)}
               onDeleteTask={(task) => void deleteTask(task)}
               onMerge={(dispatch) => void mergeDispatch(dispatch)}
@@ -627,7 +695,16 @@ function App() {
               onToggleTask={(task) => void toggleTask(task)}
               tasks={workspace?.tasks ?? []}
             />
-          ) : null}
+          ) : workspacePanel?.kind === "package" &&
+            inspectedPackageRow &&
+            currentPlan ? (
+              <PackageInspector
+                key={inspectedPackageRow.workPackage.logicalId}
+                onClose={closeWorkspacePanel}
+                packageRow={inspectedPackageRow}
+                plan={currentPlan}
+              />
+            ) : null}
         </div>
 
         <TaskComposer

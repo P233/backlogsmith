@@ -1,6 +1,7 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { DispatchRecord, TaskItem } from "../shared/rpc";
 import { DispatchHistory } from "./DispatchHistory";
+import { WorkspacePanel } from "./WorkspacePanel";
 
 interface TaskRowProps {
   busy: boolean;
@@ -79,6 +80,7 @@ export function HistorySidebar({
   onToggleTask,
   tasks,
 }: HistorySidebarProps) {
+  const [section, setSection] = useState<"inputs" | "runs">("inputs");
   const { openCount, submittedTasks } = useMemo(() => ({
     openCount: tasks.filter((task) => task.status === "inbox").length,
     submittedTasks: [...tasks].sort((left, right) =>
@@ -87,51 +89,57 @@ export function HistorySidebar({
   }), [tasks]);
 
   return (
-    <aside className="bs-history-sidebar" id="history-sidebar" aria-label="History">
-      <header className="bs-history-sidebar__header">
-        <div>
-          <span className="bs-section-label">Workspace records</span>
-          <h2>History</h2>
-        </div>
+    <WorkspacePanel
+      eyebrow="Workspace records"
+      id="history-sidebar"
+      onClose={onClose}
+      title="History"
+    >
+      <div className="bs-history-sidebar__tabs" aria-label="History sections">
         <button
-          className="bs-icon-button"
           type="button"
-          aria-label="Close history"
-          title="Close history"
-          onClick={onClose}
+          aria-pressed={section === "inputs"}
+          onClick={() => setSection("inputs")}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m6 6 12 12M18 6 6 18" />
-          </svg>
+          Inputs
+          <span>{submittedTasks.length}</span>
         </button>
-      </header>
+        <button
+          type="button"
+          aria-pressed={section === "runs"}
+          onClick={() => setSection("runs")}
+        >
+          Runs
+          <span>{dispatches.length}</span>
+        </button>
+      </div>
 
-      <section className="bs-submissions" aria-labelledby="submissions-heading">
-        <div className="bs-submissions__heading">
-          <strong id="submissions-heading">Raw submissions</strong>
-          <span>{openCount} open · {submittedTasks.length} total</span>
-        </div>
-        {submittedTasks.length > 0 ? (
-          <div className="bs-task-list">
-            {submittedTasks.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                busy={busy}
-                onToggle={onToggleTask}
-                onDelete={onDeleteTask}
-              />
-            ))}
+      {section === "inputs" ? (
+        <section className="bs-submissions" aria-labelledby="submissions-heading">
+          <div className="bs-submissions__heading">
+            <strong id="submissions-heading">Raw submissions</strong>
+            <span>{openCount} open · {submittedTasks.length} total</span>
           </div>
-        ) : (
-          <div className="bs-empty bs-empty--history">
-            <strong>No submissions yet</strong>
-            <p>Raw task inputs remain visible here after planning.</p>
-          </div>
-        )}
-      </section>
-
-      {dispatches.length > 0 ? (
+          {submittedTasks.length > 0 ? (
+            <div className="bs-task-list">
+              {submittedTasks.map((task) => (
+                <TaskRow
+                  key={task.id}
+                  task={task}
+                  busy={busy}
+                  onToggle={onToggleTask}
+                  onDelete={onDeleteTask}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="bs-empty bs-empty--history">
+              <strong>No submissions yet</strong>
+              <p>Raw task inputs remain visible here after planning.</p>
+            </div>
+          )}
+        </section>
+      ) : dispatches.length > 0 ? (
         <DispatchHistory
           busy={busy}
           dispatches={dispatches}
@@ -141,7 +149,12 @@ export function HistorySidebar({
           onOpenThread={onOpenThread}
           onReview={onReview}
         />
-      ) : null}
-    </aside>
+      ) : (
+        <div className="bs-empty bs-empty--history">
+          <strong>No agent runs yet</strong>
+          <p>Dispatched packages and their review history will appear here.</p>
+        </div>
+      )}
+    </WorkspacePanel>
   );
 }

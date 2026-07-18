@@ -31,11 +31,11 @@ export function DispatchHistory({
   onReview,
 }: DispatchHistoryProps) {
   return (
-    <details className="bs-dispatches">
-      <summary className="bs-dispatches__header">
+    <section className="bs-dispatches">
+      <header className="bs-dispatches__header">
         <strong>Agent activity</strong>
         <span>{dispatches.length} runs</span>
-      </summary>
+      </header>
       <div className="bs-dispatch-list">
         {dispatches.map((dispatch) => (
           <article
@@ -159,6 +159,6 @@ export function DispatchHistory({
           </article>
         ))}
       </div>
-    </details>
+    </section>
   );
 }

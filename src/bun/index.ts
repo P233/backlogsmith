@@ -17,15 +17,33 @@ import { TaskService } from "./task-service";
 import { ValidationService } from "./validation-service";
 
 const DEV_SERVER_URL = "http://127.0.0.1:5183";
+const DEV_SERVER_RETRY_ATTEMPTS = 50;
+const DEV_SERVER_RETRY_DELAY_MS = 100;
 
 async function getMainViewUrl(): Promise<string> {
   if ((await Updater.localInfo.channel()) === "dev") {
-    try {
-      await fetch(DEV_SERVER_URL, { method: "HEAD" });
-      return DEV_SERVER_URL;
-    } catch {
-      console.log("Vite HMR server not detected; using bundled assets");
+    let lastError: unknown = new Error("Vite HMR server is not ready");
+    for (let attempt = 1; attempt <= DEV_SERVER_RETRY_ATTEMPTS; attempt += 1) {
+      try {
+        const response = await fetch(DEV_SERVER_URL, {
+          method: "HEAD",
+          signal: AbortSignal.timeout(500),
+        });
+        if (response.ok) {
+          return DEV_SERVER_URL;
+        }
+        lastError = new Error(`Vite HMR server returned HTTP ${response.status}`);
+      } catch (error) {
+        lastError = error;
+      }
+      if (attempt < DEV_SERVER_RETRY_ATTEMPTS) {
+        await Bun.sleep(DEV_SERVER_RETRY_DELAY_MS);
+      }
     }
+    throw new Error(
+      `Vite HMR server did not become ready at ${DEV_SERVER_URL}`,
+      { cause: lastError },
+    );
   }
   return "views://mainview/index.html";
 }

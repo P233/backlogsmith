@@ -63,9 +63,7 @@ export const ProjectSidebar = memo(function ProjectSidebar({
 
   return (
     <aside className="bs-sidebar">
-      <div className="bs-sidebar__chrome electrobun-webkit-app-region-drag">
-        <div className="bs-sidebar__brand" aria-label="BacklogSmith">BS</div>
-      </div>
+      <div className="bs-sidebar__chrome electrobun-webkit-app-region-drag" aria-hidden="true" />
       <nav className="bs-sidebar__projects" aria-label="Projects">
         <span className="bs-sidebar__label">Projects</span>
         <div className="bs-project-list">

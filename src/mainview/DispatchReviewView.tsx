@@ -41,6 +41,32 @@ function ReviewList({
     : <p>{empty}</p>;
 }
 
+function CriterionEvidence({
+  evidence,
+  gap,
+}: {
+  evidence: string[];
+  gap: string | null;
+}) {
+  return (
+    <>
+      <div className="bs-review-criterion__evidence">
+        <strong>Evidence</strong>
+        <ReviewList
+          empty="No direct evidence was available."
+          items={evidence}
+        />
+      </div>
+      {gap ? (
+        <div className="bs-review-criterion__gap">
+          <strong>Gap</strong>
+          <p>{gap}</p>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function DispatchReviewView({
   busyAction,
   dispatch,
@@ -169,8 +195,12 @@ export function DispatchReviewView({
         </div>
       </header>
 
-      <div className="bs-review__status" data-status={review?.status ?? "pending"}>
-        <div>
+      <div
+        className="bs-review__status"
+        data-recommendation={review?.recommendation ?? "pending"}
+        data-status={review?.status ?? "pending"}
+      >
+        <div className="bs-review__status-primary">
           <span>Review status</span>
           <strong>
             {!review && "Not started"}
@@ -180,6 +210,11 @@ export function DispatchReviewView({
               recommendationLabels[review.recommendation]}
             {review?.status === "accepted" && "Accepted by user"}
           </strong>
+          <progress
+            aria-label={`${counts.passed} of ${counts.total} criteria passed`}
+            max={Math.max(counts.total, 1)}
+            value={counts.passed}
+          />
         </div>
         <div>
           <span>Criteria passed</span>
@@ -265,19 +300,16 @@ export function DispatchReviewView({
                       <span>{verdictLabels[criterion.verdict]}</span>
                     </div>
                     <p className="bs-review-criterion__expectation">{criterion.criterion}</p>
-                    <div className="bs-review-criterion__evidence">
-                      <strong>Evidence</strong>
-                      <ReviewList
-                        empty="No direct evidence was available."
-                        items={criterion.evidence}
-                      />
-                    </div>
-                    {criterion.gap ? (
-                      <div className="bs-review-criterion__gap">
-                        <strong>Gap</strong>
-                        <p>{criterion.gap}</p>
+                    {criterion.verdict === "passed" ? (
+                      <details className="bs-review-criterion__details">
+                        <summary>Evidence</summary>
+                        <CriterionEvidence evidence={criterion.evidence} gap={criterion.gap} />
+                      </details>
+                    ) : (
+                      <div className="bs-review-criterion__attention">
+                        <CriterionEvidence evidence={criterion.evidence} gap={criterion.gap} />
                       </div>
-                    ) : null}
+                    )}
                   </div>
                 </article>
               </li>
