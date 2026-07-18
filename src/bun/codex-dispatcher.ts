@@ -1,11 +1,18 @@
 import { z } from "zod";
-import type { PlanRecord, WorkPackage, WorktreeContext } from "../shared/rpc";
+import type {
+  DispatchFeedback,
+  DispatchRecord,
+  PlanRecord,
+  WorkPackage,
+  WorktreeContext,
+} from "../shared/rpc";
 import { CodexAppServerClient, resolveCodexCli } from "./codex";
 import type {
   DispatchExecution,
   DispatchCompletion,
   DispatchExecutor,
   DispatchExecutorInput,
+  DispatchRevisionExecutorInput,
 } from "./dispatch-service";
 
 const dispatchCompletionSchema = z.object({
@@ -91,9 +98,47 @@ Approved dispatch:
 ${JSON.stringify(payload)}`;
 }
 
+function buildRevisionPrompt(
+  dispatch: DispatchRecord,
+  feedback: DispatchFeedback[],
+): string {
+  const payload = {
+    package: {
+      title: dispatch.packageTitle,
+      revision: dispatch.revisionNumber,
+      tasks: dispatch.items.map((item) => ({
+        packageOrder: item.planItemIndex + 1,
+        title: item.title,
+        prompt: item.prompt,
+        acceptanceCriteria: item.acceptanceCriteria,
+      })),
+    },
+    requestedChanges: feedback.map((item) => ({
+      requestedAt: item.requestedAt,
+      content: item.content,
+    })),
+  };
+  return `Continue the existing user-approved package in this same managed worktree.
+
+Rules:
+- Inspect the current uncommitted work before editing; it contains the prior package implementation.
+- Address every requested change below while preserving correct prior work and unrelated changes.
+- The original package scope and acceptance criteria remain authoritative unless the requested changes explicitly refine them.
+- Revalidate the complete package, including prior behavior affected by this revision.
+- Leave all validated changes uncommitted. BacklogSmith still owns one final package commit.
+- Do not commit, push, merge, modify another worktree, or implement work from other packages.
+- Report outcome "succeeded" only when the complete revised package is ready for a new independent review.
+- Return the requested structured summary, validation results, and remaining risks accurately.
+
+Package revision:
+${JSON.stringify(payload)}`;
+}
+
 type WorkspaceTurnClient = Pick<
   CodexAppServerClient,
-  "startWorkspaceTurn" | "interruptWorkspaceTurn"
+  | "startWorkspaceTurn"
+  | "startWorkspaceFollowupTurn"
+  | "interruptWorkspaceTurn"
 >;
 
 export class CodexDispatcher implements DispatchExecutor {
@@ -121,6 +166,30 @@ export class CodexDispatcher implements DispatchExecutor {
       codex.command,
       input.project.root,
       buildPrompt(input.project, input.plan, input.workPackage),
+      DISPATCH_OUTPUT_SCHEMA,
+    );
+    return {
+      ...execution,
+      completion: execution.completion.then(parseCompletion),
+    };
+  }
+
+  async revise(input: DispatchRevisionExecutorInput): Promise<DispatchExecution> {
+    if (this.shuttingDown) {
+      throw new Error("The Codex dispatcher is shutting down");
+    }
+    if (!input.dispatch.threadId) {
+      throw new Error("The package does not have a Codex thread to continue");
+    }
+    const codex = await this.resolveCodex();
+    if (this.shuttingDown) {
+      throw new Error("The Codex dispatcher is shutting down");
+    }
+    const execution = await this.client.startWorkspaceFollowupTurn(
+      codex.command,
+      input.dispatch.threadId,
+      input.dispatch.worktreePath,
+      buildRevisionPrompt(input.dispatch, input.feedback),
       DISPATCH_OUTPUT_SCHEMA,
     );
     return {

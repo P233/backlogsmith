@@ -61,6 +61,7 @@ interface HistorySidebarProps {
   onDeleteTask: (task: TaskItem) => void;
   onMerge: (dispatch: DispatchRecord) => void;
   onOpenThread: (dispatch: DispatchRecord) => void;
+  onReview: (dispatch: DispatchRecord) => void;
   onToggleTask: (task: TaskItem) => void;
   tasks: TaskItem[];
 }
@@ -74,6 +75,7 @@ export function HistorySidebar({
   onDeleteTask,
   onMerge,
   onOpenThread,
+  onReview,
   onToggleTask,
   tasks,
 }: HistorySidebarProps) {
@@ -137,6 +139,7 @@ export function HistorySidebar({
           onCopyThread={onCopyThread}
           onMerge={onMerge}
           onOpenThread={onOpenThread}
+          onReview={onReview}
         />
       ) : null}
     </aside>

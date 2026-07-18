@@ -156,6 +156,20 @@ export type DispatchStatus =
 
 export type MergeStatus = "unavailable" | "ready" | "blocked" | "merged";
 export type AgentOutcome = "succeeded" | "blocked" | "failed";
+export type ReviewCriterionVerdict =
+  | "passed"
+  | "partial"
+  | "failed"
+  | "not_verified";
+export type ReviewRecommendation =
+  | "approve"
+  | "changes_required"
+  | "manual_review";
+export type DispatchReviewStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "accepted";
 
 export interface DispatchItem {
   planItemIndex: number;
@@ -171,8 +185,61 @@ export interface DispatchTransition {
   detail: string | null;
 }
 
+export interface DispatchReviewCriterion {
+  criterionId: string;
+  source: "package" | "revision";
+  planItemIndex: number;
+  planItemTitle: string;
+  criterion: string;
+  verdict: ReviewCriterionVerdict;
+  evidence: string[];
+  gap: string | null;
+}
+
+export interface DispatchReview {
+  status: DispatchReviewStatus;
+  requestedAt: string;
+  completedAt: string | null;
+  acceptedAt: string | null;
+  threadId: string | null;
+  model: string | null;
+  summary: string | null;
+  recommendation: ReviewRecommendation | null;
+  criteria: DispatchReviewCriterion[];
+  changedFiles: string[];
+  validation: string[];
+  gaps: string[];
+  risks: string[];
+  worktreeFingerprint: string | null;
+  acceptedWorktreeFingerprint: string | null;
+  error: string | null;
+}
+
+export interface DispatchFeedback {
+  id: string;
+  content: string;
+  requestedAt: string;
+}
+
+export interface DispatchRevision {
+  number: number;
+  feedback: DispatchFeedback[];
+  startedAt: string;
+  completedAt: string;
+  threadId: string | null;
+  turnId: string | null;
+  model: string | null;
+  status: DispatchStatus;
+  agentOutcome: AgentOutcome | null;
+  finalResponse: string | null;
+  validation: string[];
+  risks: string[];
+  review: DispatchReview | null;
+  error: string | null;
+}
+
 export interface DispatchRecord {
-  schemaVersion: 1;
+  schemaVersion: 3;
   id: string;
   providerId: string;
   repositoryId: string;
@@ -187,6 +254,11 @@ export interface DispatchRecord {
   packageTitle: string;
   repositoryHead: string;
   items: DispatchItem[];
+  revisionNumber: number;
+  revisionStartedAt: string;
+  revisionFeedback: DispatchFeedback[];
+  pendingFeedback: DispatchFeedback[];
+  revisions: DispatchRevision[];
   threadId: string | null;
   turnId: string | null;
   model: string | null;
@@ -195,6 +267,8 @@ export interface DispatchRecord {
   finalResponse: string | null;
   validation: string[];
   risks: string[];
+  reviewRequired: boolean;
+  review: DispatchReview | null;
   error: string | null;
   mergeStatus: MergeStatus;
   mergeDetail: string;
@@ -206,7 +280,10 @@ export interface DispatchRecord {
 }
 
 export function isDispatchRetryable(
-  dispatch: Pick<DispatchRecord, "status" | "mergeStatus" | "mergedAt">,
+  dispatch: Pick<
+    DispatchRecord,
+    "status" | "mergeStatus" | "mergedAt" | "pendingFeedback" | "review"
+  >,
 ): boolean {
   if (
     dispatch.status === "failed" ||
@@ -214,11 +291,13 @@ export function isDispatchRetryable(
     dispatch.status === "cancelled" ||
     dispatch.status === "interrupted"
   ) {
-    return true;
+    return dispatch.pendingFeedback.length === 0 && dispatch.review === null;
   }
   return dispatch.status === "completed" &&
     dispatch.mergeStatus === "blocked" &&
-    dispatch.mergedAt === null;
+    dispatch.mergedAt === null &&
+    dispatch.pendingFeedback.length === 0 &&
+    dispatch.review === null;
 }
 
 export type PlanningStatus = "idle" | "scheduled" | "running" | "failed";
@@ -246,6 +325,7 @@ export interface ApplicationSnapshot {
   workspace: WorkspaceSnapshot | null;
   planning: PlanningState;
   activeDispatches: DispatchRecord[];
+  activeReviewCount: number;
 }
 
 export type BacklogSmithRPC = {
@@ -305,6 +385,18 @@ export type BacklogSmithRPC = {
       };
       cancelDispatch: {
         params: { dispatchId: string };
+        response: ApplicationSnapshot;
+      };
+      reviewDispatch: {
+        params: { dispatchId: string };
+        response: ApplicationSnapshot;
+      };
+      acceptDispatchReview: {
+        params: { dispatchId: string };
+        response: ApplicationSnapshot;
+      };
+      requestDispatchChanges: {
+        params: { dispatchId: string; content: string };
         response: ApplicationSnapshot;
       };
       mergeDispatch: {

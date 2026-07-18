@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { AppStore } from "../src/bun/app-store";
+import { dispatchCriterionDefinitions } from "../src/bun/dispatch-review-criteria";
 import {
   DispatchService,
   type DispatchCompletion,
   type DispatchExecution,
   type DispatchExecutor,
+  type DispatchReviewCompletion,
+  type DispatchReviewer,
   type DispatchWorktreeManager,
 } from "../src/bun/dispatch-service";
 import type { RegisteredProject } from "../src/bun/project-registry-service";
@@ -73,6 +76,28 @@ function succeeded(summary = "Implemented the package."): DispatchCompletion {
   return { outcome: "succeeded", summary, validation: ["Tests passed"], risks: [] };
 }
 
+const approvedReviewer: DispatchReviewer = {
+  beginShutdown: () => undefined,
+  start: async ({ dispatch }) => ({
+    threadId: "review-thread",
+    model: "review-model",
+    completion: Promise.resolve({
+      summary: "Every acceptance criterion is supported by the implementation.",
+      recommendation: "approve",
+      criteria: dispatchCriterionDefinitions(dispatch).map((criterion) => ({
+        criterionId: criterion.criterionId,
+        verdict: "passed" as const,
+        evidence: ["Focused tests passed"],
+        gap: null,
+      })),
+      changedFiles: ["src/recovery.ts"],
+      validation: ["Focused tests passed"],
+      gaps: [],
+      risks: [],
+    }),
+  }),
+};
+
 const plan: PlanRecord = {
   schemaVersion: 2,
   id: planId,
@@ -121,7 +146,7 @@ function storedDispatch(
   overrides: Partial<DispatchRecord> = {},
 ): DispatchRecord {
   return {
-    schemaVersion: 1,
+    schemaVersion: 3,
     id: crypto.randomUUID(),
     providerId: "test-agent",
     repositoryId,
@@ -136,6 +161,11 @@ function storedDispatch(
     packageTitle: workPackage.title,
     repositoryHead: plan.repositoryHead,
     items: [],
+    revisionNumber: 1,
+    revisionStartedAt: "2026-07-15T14:30:00.000Z",
+    revisionFeedback: [],
+    pendingFeedback: [],
+    revisions: [],
     threadId: null,
     turnId: null,
     model: null,
@@ -144,6 +174,8 @@ function storedDispatch(
     finalResponse: null,
     validation: [],
     risks: [],
+    reviewRequired: true,
+    review: null,
     error: status === "failed" ? "Fixture failure" : null,
     mergeStatus: "unavailable",
     mergeDetail: "Fixture dispatch",
@@ -191,6 +223,7 @@ function createService(
     detail: "Ready to merge",
   },
   sourcePlan: PlanRecord = plan,
+  reviewer: DispatchReviewer = approvedReviewer,
 ) {
   const store = new AppStore(":memory:");
   store.saveProject(registered.project);
@@ -207,7 +240,9 @@ function createService(
   store.recordPlan(sourcePlan, context, "planning-thread");
   const dispatchIds = [firstDispatchId, secondDispatchId];
   let finalizeCalls = 0;
+  let mergeCalls = 0;
   let discardCalls = 0;
+  let reviewFingerprint = "review-fingerprint";
   const worktrees: DispatchWorktreeManager = {
     create: async (_base, _plan, item) => {
       await beforeCreate?.();
@@ -252,13 +287,18 @@ function createService(
       discardCalls += 1;
     },
     evaluate: async () => ({ status: "ready", detail: "Ready to merge" }),
-    finalize: async () => {
+    finalize: async (_dispatch, _commitMessage, expectedFingerprint) => {
+      expect(expectedFingerprint).toBe(reviewFingerprint);
       finalizeCalls += 1;
       return finalizeResult;
     },
-    merge: async () => "merge123",
+    reviewFingerprint: async () => reviewFingerprint,
+    merge: async () => {
+      mergeCalls += 1;
+      return "merge123";
+    },
   };
-  const service = new DispatchService(store, executor, worktrees, {
+  const service = new DispatchService(store, executor, reviewer, worktrees, {
     collectContext: async () => currentContext,
     createId: () => dispatchIds.shift() ?? crypto.randomUUID(),
     now: () => new Date("2026-07-15T15:00:00.000Z"),
@@ -268,11 +308,60 @@ function createService(
     store,
     getDiscardCalls: () => discardCalls,
     getFinalizeCalls: () => finalizeCalls,
+    getMergeCalls: () => mergeCalls,
+    setReviewFingerprint: (value: string) => {
+      reviewFingerprint = value;
+    },
   };
 }
 
 describe("DispatchService", () => {
-  test("runs a package in a managed worktree and publishes merge readiness", async () => {
+  test("publishes cleared review activity when a review fails to start", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve(succeeded()),
+      }),
+    };
+    const reviewer: DispatchReviewer = {
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("Review provider unavailable");
+      },
+    };
+    const { service, store } = createService(
+      executor,
+      context,
+      null,
+      undefined,
+      plan,
+      reviewer,
+    );
+    const publishedReviewCounts: number[] = [];
+    const reviewFailed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        publishedReviewCounts.push(service.activeReviewCount());
+        if (store.getDispatch(firstDispatchId)?.review?.status === "failed") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { planId, packageId: "recovery" });
+    await reviewFailed;
+    await Promise.resolve();
+
+    expect(service.activeReviewCount()).toBe(0);
+    expect(publishedReviewCounts).toContain(1);
+    expect(publishedReviewCounts.at(-1)).toBe(0);
+    store.close();
+  });
+
+  test("reviews a completed package before user acceptance creates merge readiness", async () => {
     let finish!: (response: DispatchCompletion) => void;
     const completion = new Promise<DispatchCompletion>((resolve) => {
       finish = resolve;
@@ -292,10 +381,10 @@ describe("DispatchService", () => {
         };
       },
     };
-    const { service, store } = createService(executor);
-    const ready = new Promise<void>((resolve) => {
+    const { service, store, getFinalizeCalls } = createService(executor);
+    const reviewed = new Promise<void>((resolve) => {
       service.setListener(() => {
-        if (store.getDispatch(firstDispatchId)?.mergeStatus === "ready") {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
           resolve();
         }
       });
@@ -312,13 +401,667 @@ describe("DispatchService", () => {
     });
 
     finish(succeeded("Implemented and validated the package."));
-    await ready;
+    await reviewed;
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "completed",
-      mergeStatus: "ready",
+      mergeStatus: "unavailable",
       agentOutcome: "succeeded",
       finalResponse: "Implemented and validated the package.",
       validation: ["Tests passed"],
+      review: {
+        status: "completed",
+        recommendation: "approve",
+        criteria: [{
+          criterion: "The package is complete",
+          verdict: "passed",
+        }],
+      },
+    });
+    expect(getFinalizeCalls()).toBe(0);
+
+    await service.acceptReview({ dispatchId: firstDispatchId });
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      mergeStatus: "ready",
+      review: { status: "accepted" },
+    });
+    expect(getFinalizeCalls()).toBe(1);
+    store.close();
+  });
+
+  test("rejects merging a new dispatch before its independent review is accepted", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("The executor is not used");
+      },
+    };
+    const { service, store, getMergeCalls } = createService(executor);
+    const dispatch = storedDispatch(plan.packages[0]!, "completed", {
+      agentOutcome: "succeeded",
+      mergeStatus: "ready",
+    });
+    store.recordDispatch(dispatch);
+
+    await expect(service.merge({ dispatchId: dispatch.id })).rejects.toThrow(
+      "Accept the independent review",
+    );
+    expect(getMergeCalls()).toBe(0);
+    store.close();
+  });
+
+  test("revises a completed package in the same worktree and thread before acceptance", async () => {
+    let revisionInput:
+      | {
+          feedback: string[];
+          revisionNumber: number;
+          threadId: string | null;
+          worktreePath: string;
+        }
+      | undefined;
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve(succeeded("Implemented the initial package.")),
+      }),
+      revise: async ({ dispatch, feedback }) => {
+        revisionInput = {
+          feedback: feedback.map((item) => item.content),
+          revisionNumber: dispatch.revisionNumber,
+          threadId: dispatch.threadId,
+          worktreePath: dispatch.worktreePath,
+        };
+        return {
+          threadId: "thread-1",
+          turnId: `turn-${dispatch.revisionNumber}`,
+          model: "test-model",
+          completion: Promise.resolve(succeeded("Applied the requested changes.")),
+        };
+      },
+    };
+    const { service, store } = createService(executor);
+    let reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const dispatch = store.getDispatch(firstDispatchId);
+        if (dispatch?.revisionNumber === 1 && dispatch.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { planId, packageId: "recovery" });
+    await reviewed;
+    reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const dispatch = store.getDispatch(firstDispatchId);
+        if (dispatch?.revisionNumber === 2 && dispatch.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    await service.requestChanges({
+      dispatchId: firstDispatchId,
+      content: "Preserve the error message while retry is pending.",
+    });
+    await reviewed;
+
+    expect(revisionInput).toEqual({
+      feedback: ["Preserve the error message while retry is pending."],
+      revisionNumber: 2,
+      threadId: "thread-1",
+      worktreePath: "/managed/recovery",
+    });
+    expect(store.listRepositoryDispatches(repositoryId)).toHaveLength(1);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 2,
+      revisionFeedback: [{
+        content: "Preserve the error message while retry is pending.",
+      }],
+      pendingFeedback: [],
+      revisions: [{
+        number: 1,
+        feedback: [],
+        finalResponse: "Implemented the initial package.",
+        review: { status: "completed" },
+      }],
+      threadId: "thread-1",
+      turnId: "turn-2",
+      finalResponse: "Applied the requested changes.",
+      review: { status: "completed", recommendation: "approve" },
+    });
+    expect(store.getDispatch(firstDispatchId)?.review?.criteria).toEqual([
+      expect.objectContaining({ source: "package", criterion: "The package is complete" }),
+      expect.objectContaining({
+        source: "revision",
+        criterion: "Preserve the error message while retry is pending.",
+      }),
+    ]);
+
+    const thirdReview = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const current = store.getDispatch(firstDispatchId);
+        if (current?.revisionNumber === 3 && current.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    await service.requestChanges({
+      dispatchId: firstDispatchId,
+      content: "Also keep the retry action disabled until completion.",
+    });
+    await thirdReview;
+    expect(store.getDispatch(firstDispatchId)?.review?.criteria).toEqual([
+      expect.objectContaining({ source: "package", criterion: "The package is complete" }),
+      expect.objectContaining({
+        source: "revision",
+        criterion: "Preserve the error message while retry is pending.",
+      }),
+      expect.objectContaining({
+        source: "revision",
+        criterion: "Also keep the retry action disabled until completion.",
+      }),
+    ]);
+    store.close();
+  });
+
+  test("queues package feedback while implementation is running and applies it next", async () => {
+    let finishInitial!: (response: DispatchCompletion) => void;
+    const initialCompletion = new Promise<DispatchCompletion>((resolve) => {
+      finishInitial = resolve;
+    });
+    let revisionStarts = 0;
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: initialCompletion,
+      }),
+      revise: async ({ feedback }) => {
+        revisionStarts += 1;
+        expect(feedback.map((item) => item.content)).toEqual([
+          "Also cover the retry-in-progress state.",
+        ]);
+        return {
+          threadId: "thread-1",
+          turnId: "turn-2",
+          model: "test-model",
+          completion: Promise.resolve(succeeded("Applied queued feedback.")),
+        };
+      },
+    };
+    const { service, store } = createService(executor);
+    await service.start(registered, { planId, packageId: "recovery" });
+    await service.requestChanges({
+      dispatchId: firstDispatchId,
+      content: "Also cover the retry-in-progress state.",
+    });
+    expect(revisionStarts).toBe(0);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "running",
+      pendingFeedback: [{ content: "Also cover the retry-in-progress state." }],
+    });
+
+    const reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const dispatch = store.getDispatch(firstDispatchId);
+        if (dispatch?.revisionNumber === 2 && dispatch.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    finishInitial(succeeded("Finished the initial turn."));
+    await reviewed;
+    expect(revisionStarts).toBe(1);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 2,
+      pendingFeedback: [],
+      revisions: [{ number: 1, finalResponse: "Finished the initial turn." }],
+      finalResponse: "Applied queued feedback.",
+    });
+    store.close();
+  });
+
+  test("waits for an active review before applying queued package feedback", async () => {
+    let finishFirstReview!: (response: DispatchReviewCompletion) => void;
+    const firstReview = new Promise<DispatchReviewCompletion>((resolve) => {
+      finishFirstReview = resolve;
+    });
+    let reviewCalls = 0;
+    let revisionStarts = 0;
+    const reviewResult: DispatchReviewCompletion = {
+      summary: "Every criterion is verified.",
+      recommendation: "approve",
+      criteria: [{
+        criterionId: "0:0",
+        verdict: "passed",
+        evidence: ["Focused tests passed"],
+        gap: null,
+      }],
+      changedFiles: ["src/recovery.ts"],
+      validation: ["Focused tests passed"],
+      gaps: [],
+      risks: [],
+    };
+    const reviewer: DispatchReviewer = {
+      beginShutdown: () => undefined,
+      start: async ({ dispatch }) => {
+        reviewCalls += 1;
+        return {
+          threadId: `review-thread-${reviewCalls}`,
+          model: "review-model",
+          completion: reviewCalls === 1
+            ? firstReview
+            : Promise.resolve({
+                ...reviewResult,
+                criteria: dispatchCriterionDefinitions(dispatch).map((criterion) => ({
+                  criterionId: criterion.criterionId,
+                  verdict: "passed" as const,
+                  evidence: ["Focused tests passed"],
+                  gap: null,
+                })),
+              }),
+        };
+      },
+    };
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve(succeeded("Implemented the initial package.")),
+      }),
+      revise: async () => {
+        revisionStarts += 1;
+        return {
+          threadId: "thread-1",
+          turnId: "turn-2",
+          model: "test-model",
+          completion: Promise.resolve(succeeded("Applied review feedback.")),
+        };
+      },
+    };
+    const { service, store } = createService(
+      executor,
+      context,
+      null,
+      { status: "ready", detail: "Ready to merge" },
+      plan,
+      reviewer,
+    );
+    const reviewRunning = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "running") {
+          resolve();
+        }
+      });
+    });
+    await service.start(registered, { planId, packageId: "recovery" });
+    await reviewRunning;
+    expect(service.activeReviewCount()).toBe(1);
+    await service.requestChanges({
+      dispatchId: firstDispatchId,
+      content: "Adjust the empty state before accepting.",
+    });
+    expect(revisionStarts).toBe(0);
+    expect(store.getDispatch(firstDispatchId)?.pendingFeedback).toHaveLength(1);
+
+    const revisedReview = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const dispatch = store.getDispatch(firstDispatchId);
+        if (dispatch?.revisionNumber === 2 && dispatch.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    finishFirstReview(reviewResult);
+    await revisedReview;
+    expect(revisionStarts).toBe(1);
+    expect(reviewCalls).toBe(2);
+    expect(service.activeReviewCount()).toBe(0);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 2,
+      revisions: [{
+        number: 1,
+        review: { status: "completed", recommendation: "approve" },
+      }],
+      pendingFeedback: [],
+      review: { status: "completed", recommendation: "approve" },
+    });
+    store.close();
+  });
+
+  test("keeps queued feedback and the prior review when a revision cannot start", async () => {
+    let revisionAttempts = 0;
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve(succeeded("Implemented the initial package.")),
+      }),
+      revise: async () => {
+        revisionAttempts += 1;
+        if (revisionAttempts === 1) {
+          throw new Error("Codex resume failed");
+        }
+        return {
+          threadId: "thread-1",
+          turnId: "turn-2",
+          model: "test-model",
+          completion: Promise.resolve(succeeded("Applied the retained feedback.")),
+        };
+      },
+    };
+    const { service, store } = createService(executor);
+    const initialReview = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    await service.start(registered, { planId, packageId: "recovery" });
+    await initialReview;
+
+    await expect(service.requestChanges({
+      dispatchId: firstDispatchId,
+      content: "Retain this feedback if Codex cannot resume.",
+    })).rejects.toThrow("Codex resume failed");
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 1,
+      revisions: [],
+      pendingFeedback: [{ content: "Retain this feedback if Codex cannot resume." }],
+      review: { status: "completed" },
+    });
+
+    const revisedReview = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const dispatch = store.getDispatch(firstDispatchId);
+        if (dispatch?.revisionNumber === 2 && dispatch.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    await service.requestChanges({ dispatchId: firstDispatchId, content: "" });
+    await revisedReview;
+    expect(revisionAttempts).toBe(2);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 2,
+      pendingFeedback: [],
+      revisionFeedback: [{ content: "Retain this feedback if Codex cannot resume." }],
+      review: { status: "completed" },
+    });
+    store.close();
+  });
+
+  test("preserves failed revision feedback for an explicit same-thread retry", async () => {
+    let revisionCalls = 0;
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve(succeeded("Implemented the initial package.")),
+      }),
+      revise: async () => {
+        revisionCalls += 1;
+        return {
+          threadId: "thread-1",
+          turnId: `turn-${revisionCalls + 1}`,
+          model: "test-model",
+          completion: Promise.resolve(
+            revisionCalls === 1
+              ? {
+                  outcome: "failed",
+                  summary: "The requested revision failed.",
+                  validation: [],
+                  risks: ["Retry is required"],
+                }
+              : succeeded("Applied the preserved feedback."),
+          ),
+        };
+      },
+    };
+    const { service, store } = createService(executor);
+    const initialReview = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    await service.start(registered, { planId, packageId: "recovery" });
+    await initialReview;
+
+    const failedRevision = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const current = store.getDispatch(firstDispatchId);
+        if (current?.status === "failed" && current.pendingFeedback.length > 0) {
+          resolve();
+        }
+      });
+    });
+    await service.requestChanges({
+      dispatchId: firstDispatchId,
+      content: "Preserve this requested package correction.",
+    });
+    await failedRevision;
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 2,
+      status: "failed",
+      pendingFeedback: [{
+        content: "Preserve this requested package correction.",
+      }],
+    });
+
+    const reviewedRetry = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const current = store.getDispatch(firstDispatchId);
+        if (current?.revisionNumber === 3 && current.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    await service.requestChanges({ dispatchId: firstDispatchId, content: "" });
+    await reviewedRetry;
+    expect(revisionCalls).toBe(2);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 3,
+      status: "completed",
+      pendingFeedback: [],
+      revisionFeedback: [{
+        content: "Preserve this requested package correction.",
+      }],
+    });
+    store.close();
+  });
+
+  test("rejects a stale review and succeeds after reviewing the changed worktree again", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve(succeeded()),
+      }),
+    };
+    const {
+      service,
+      store,
+      getFinalizeCalls,
+      setReviewFingerprint,
+    } = createService(executor);
+    let reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { planId, packageId: "recovery" });
+    await reviewed;
+    setReviewFingerprint("changed-after-review");
+    await service.acceptReview({ dispatchId: firstDispatchId });
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      mergeStatus: "unavailable",
+      review: {
+        status: "failed",
+        error: "The managed worktree changed after review; run the review again",
+      },
+    });
+    expect(getFinalizeCalls()).toBe(0);
+
+    reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    await service.review({ dispatchId: firstDispatchId });
+    await reviewed;
+    await service.acceptReview({ dispatchId: firstDispatchId });
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      mergeStatus: "ready",
+      review: { status: "accepted" },
+    });
+    expect(getFinalizeCalls()).toBe(1);
+    store.close();
+  });
+
+  test("does not approve a passed criterion with no evidence and an explicit gap", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve(succeeded()),
+      }),
+    };
+    let reviewCalls = 0;
+    const inconsistentReviewer: DispatchReviewer = {
+      beginShutdown: () => undefined,
+      start: async () => {
+        reviewCalls += 1;
+        return {
+          threadId: `review-thread-${reviewCalls}`,
+          model: "review-model",
+          completion: Promise.resolve({
+            summary: "The report contradicts its own approval.",
+            recommendation: "approve",
+            criteria: [{
+              criterionId: "0:0",
+              verdict: "passed" as const,
+              evidence: [],
+              gap: reviewCalls === 1
+                ? "No direct implementation evidence was found"
+                : null,
+            }],
+            changedFiles: ["src/recovery.ts"],
+            validation: [],
+            gaps: [],
+            risks: [],
+          }),
+        };
+      },
+    };
+    const { service, store } = createService(
+      executor,
+      context,
+      null,
+      { status: "ready", detail: "Ready to merge" },
+      plan,
+      inconsistentReviewer,
+    );
+    const reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { planId, packageId: "recovery" });
+    await reviewed;
+    expect(store.getDispatch(firstDispatchId)?.review).toMatchObject({
+      status: "completed",
+      recommendation: "changes_required",
+      criteria: [{ verdict: "passed", evidence: [] }],
+    });
+    const reviewedAgain = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (
+          reviewCalls === 2 &&
+          store.getDispatch(firstDispatchId)?.review?.status === "completed"
+        ) {
+          resolve();
+        }
+      });
+    });
+    await service.review({ dispatchId: firstDispatchId });
+    await reviewedAgain;
+    expect(store.getDispatch(firstDispatchId)?.review).toMatchObject({
+      recommendation: "manual_review",
+      criteria: [{ verdict: "passed", evidence: [], gap: null }],
+    });
+    await service.prepareForShutdown(async () => undefined);
+    store.close();
+  });
+
+  test("blocks merge when the accepted package worktree changes", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve(succeeded("Done")),
+      }),
+    };
+    const {
+      service,
+      store,
+      getMergeCalls,
+      setReviewFingerprint,
+    } = createService(executor);
+    const reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    await service.start(registered, { planId, packageId: "recovery" });
+    await reviewed;
+    await service.acceptReview({ dispatchId: firstDispatchId });
+
+    setReviewFingerprint("amended-after-acceptance");
+    await service.merge({ dispatchId: firstDispatchId });
+    expect(getMergeCalls()).toBe(0);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      mergeStatus: "blocked",
+      mergeDetail:
+        "The accepted package worktree changed; restore the accepted commit before merging",
+      review: { status: "accepted" },
     });
     store.close();
   });
@@ -614,7 +1357,7 @@ describe("DispatchService", () => {
     store.close();
   });
 
-  test("allows retry when a successful agent turn cannot produce a mergeable commit", async () => {
+  test("keeps package identity and allows acceptance retry when finalization is blocked", async () => {
     const executor: DispatchExecutor = {
       providerId: "test-agent",
       beginShutdown: () => undefined,
@@ -631,21 +1374,29 @@ describe("DispatchService", () => {
       null,
       { status: "blocked", detail: "The commit hook rejected the package commit" },
     );
-    const firstBlocked = new Promise<void>((resolve) => {
+    const reviewed = new Promise<void>((resolve) => {
       service.setListener(() => {
         const first = store.getDispatch(firstDispatchId);
-        if (first?.status === "completed" && first.mergeStatus === "blocked") {
+        if (first?.review?.status === "completed") {
           resolve();
         }
       });
     });
 
     await service.start(registered, { planId, packageId: "recovery" });
-    await firstBlocked;
+    await reviewed;
+    await service.acceptReview({ dispatchId: firstDispatchId });
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      mergeStatus: "blocked",
+      review: { status: "completed" },
+    });
     await expect(
       service.start(registered, { planId, packageId: "recovery" }),
-    ).resolves.toBeDefined();
-    expect(store.listRepositoryDispatches(repositoryId)).toHaveLength(2);
+    ).rejects.toThrow("already been dispatched");
+    await expect(
+      service.acceptReview({ dispatchId: firstDispatchId }),
+    ).resolves.toBeUndefined();
+    expect(store.listRepositoryDispatches(repositoryId)).toHaveLength(1);
     store.close();
   });
 
@@ -719,15 +1470,16 @@ describe("DispatchService", () => {
       }),
     };
     const { service, store } = createService(executor);
-    const ready = new Promise<void>((resolve) => {
+    const reviewed = new Promise<void>((resolve) => {
       service.setListener(() => {
-        if (store.getDispatch(firstDispatchId)?.mergeStatus === "ready") {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
           resolve();
         }
       });
     });
     await service.start(registered, { planId, packageId: "recovery" });
-    await ready;
+    await reviewed;
+    await service.acceptReview({ dispatchId: firstDispatchId });
     await service.merge({ dispatchId: firstDispatchId });
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
       mergeStatus: "merged",
@@ -780,24 +1532,26 @@ describe("DispatchService", () => {
       { status: "ready", detail: "Ready to merge" },
       requirementPlan,
     );
-    const waitForReady = (dispatchId: string) =>
+    const waitForReview = (dispatchId: string) =>
       new Promise<void>((resolve) => {
         service.setListener(() => {
-          if (store.getDispatch(dispatchId)?.mergeStatus === "ready") {
+          if (store.getDispatch(dispatchId)?.review?.status === "completed") {
             resolve();
           }
         });
       });
 
-    let ready = waitForReady(firstDispatchId);
+    let reviewed = waitForReview(firstDispatchId);
     await service.start(registered, { planId, packageId: "recovery" });
-    await ready;
+    await reviewed;
+    await service.acceptReview({ dispatchId: firstDispatchId });
     await service.merge({ dispatchId: firstDispatchId });
     expect(store.listTasks(repositoryId)[0]?.status).toBe("inbox");
 
-    ready = waitForReady(secondDispatchId);
+    reviewed = waitForReview(secondDispatchId);
     await service.start(registered, { planId, packageId: "recovery-status" });
-    await ready;
+    await reviewed;
+    await service.acceptReview({ dispatchId: secondDispatchId });
     await service.merge({ dispatchId: secondDispatchId });
     expect(store.listTasks(repositoryId)[0]?.status).toBe("done");
     store.close();

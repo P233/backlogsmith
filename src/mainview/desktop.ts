@@ -56,6 +56,12 @@ export const desktopApi = {
     requests().startDispatch({ planId, packageId }),
   cancelDispatch: (dispatchId: string) =>
     requests().cancelDispatch({ dispatchId }),
+  reviewDispatch: (dispatchId: string) =>
+    requests().reviewDispatch({ dispatchId }),
+  acceptDispatchReview: (dispatchId: string) =>
+    requests().acceptDispatchReview({ dispatchId }),
+  requestDispatchChanges: (dispatchId: string, content: string) =>
+    requests().requestDispatchChanges({ dispatchId, content }),
   mergeDispatch: (dispatchId: string) =>
     requests().mergeDispatch({ dispatchId }),
   openCodexTask: (dispatchId: string) =>

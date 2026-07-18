@@ -20,7 +20,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   if (exitCode !== 0) {
     throw new Error(stderr.trim() || `git ${args[0]} failed`);
   }
-  return stdout.trim();
+  return stdout.replace(/\r?\n$/, "");
 }
 
 describe("ManagedWorktreeService", () => {
@@ -111,6 +111,7 @@ describe("ManagedWorktreeService", () => {
   test("creates parallel package worktrees and merges both clean commits", async () => {
     const baseRoot = await mkdtemp(join(tmpdir(), "backlogsmith-managed-base-"));
     const managedRoot = await mkdtemp(join(tmpdir(), "backlogsmith-managed-roots-"));
+    const submoduleRoot = await mkdtemp(join(tmpdir(), "backlogsmith-managed-submodule-"));
     const store = new AppStore(":memory:");
     const managedPaths: string[] = [];
     try {
@@ -202,7 +203,24 @@ describe("ManagedWorktreeService", () => {
       };
       const dispatchId = "d4978442-f4bd-43ad-8db2-69784a84990f";
       const otherDispatchId = "7e262ac9-e9ad-4e36-b31e-02dad561da81";
-      const manager = new ManagedWorktreeService(registry, managedRoot);
+      let activeHashProcesses = 0;
+      let peakHashProcesses = 0;
+      const manager = new ManagedWorktreeService(registry, managedRoot, {
+        runGit: async (cwd, args) => {
+          const hashesFile = args[0] === "hash-object";
+          if (hashesFile) {
+            activeHashProcesses += 1;
+            peakHashProcesses = Math.max(peakHashProcesses, activeHashProcesses);
+          }
+          try {
+            return { stdout: await git(cwd, ...args), stderr: "" };
+          } finally {
+            if (hashesFile) {
+              activeHashProcesses -= 1;
+            }
+          }
+        },
+      });
       const managed = await manager.create(base, plan, workPackage, dispatchId);
       const otherManaged = await manager.create(base, plan, otherPackage, otherDispatchId);
       const managedPath = managed.registered.selected.root;
@@ -212,7 +230,7 @@ describe("ManagedWorktreeService", () => {
       await writeFile(join(otherManagedPath, "other.txt"), "after\n", "utf8");
 
       const dispatch: DispatchRecord = {
-        schemaVersion: 1,
+        schemaVersion: 3,
         id: dispatchId,
         providerId: "codex",
         repositoryId: base.selected.repositoryId,
@@ -227,6 +245,11 @@ describe("ManagedWorktreeService", () => {
         packageTitle: workPackage.title,
         repositoryHead: plan.repositoryHead,
         items: [],
+        revisionNumber: 1,
+        revisionStartedAt: "2026-07-16T12:00:00.000Z",
+        revisionFeedback: [],
+        pendingFeedback: [],
+        revisions: [],
         threadId: "thread-1",
         turnId: "turn-1",
         model: "test-model",
@@ -235,6 +258,8 @@ describe("ManagedWorktreeService", () => {
         finalResponse: "Done",
         validation: ["Tests passed"],
         risks: [],
+        reviewRequired: true,
+        review: null,
         error: null,
         mergeStatus: "unavailable",
         mergeDetail: "Checking",
@@ -244,10 +269,69 @@ describe("ManagedWorktreeService", () => {
         createdAt: "2026-07-16T12:00:00.000Z",
         updatedAt: "2026-07-16T12:00:00.000Z",
       };
-      await expect(manager.finalize(dispatch, workPackage.commitMessage)).resolves.toEqual({
+      const initialFingerprint = await manager.reviewFingerprint(dispatch);
+      const spacedPath = join(managedPath, " leading.txt");
+      await writeFile(spacedPath, "first\n", "utf8");
+      const spacedFingerprint = await manager.reviewFingerprint(dispatch);
+      await writeFile(spacedPath, "second\n", "utf8");
+      expect(await manager.reviewFingerprint(dispatch)).not.toBe(spacedFingerprint);
+      await rm(spacedPath);
+      await Promise.all(
+        Array.from({ length: 12 }, (_, index) =>
+          writeFile(join(managedPath, `untracked-${index}.txt`), `${index}\n`, "utf8")
+        ),
+      );
+      await manager.reviewFingerprint(dispatch);
+      expect(peakHashProcesses).toBeLessThanOrEqual(8);
+      await Promise.all(
+        Array.from({ length: 12 }, (_, index) =>
+          rm(join(managedPath, `untracked-${index}.txt`))
+        ),
+      );
+      await writeFile(join(managedPath, "feature.txt"), "changed-during-review\n", "utf8");
+      const changedFingerprint = await manager.reviewFingerprint(dispatch);
+      expect(changedFingerprint).not.toBe(initialFingerprint);
+      await writeFile(join(managedPath, "feature.txt"), "after\n", "utf8");
+      expect(await manager.reviewFingerprint(dispatch)).toBe(initialFingerprint);
+
+      await git(submoduleRoot, "init", "--initial-branch=main");
+      await git(submoduleRoot, "config", "user.name", "BacklogSmith Test");
+      await git(submoduleRoot, "config", "user.email", "test@backlogsmith.local");
+      await writeFile(join(submoduleRoot, "module.txt"), "before\n", "utf8");
+      await git(submoduleRoot, "add", "module.txt");
+      await git(submoduleRoot, "commit", "-m", "Initial submodule state");
+      await git(
+        managedPath,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        submoduleRoot,
+        "vendor/module",
+      );
+      await git(managedPath, "config", "diff.ignoreSubmodules", "all");
+      const submoduleFingerprint = await manager.reviewFingerprint(dispatch);
+      const managedSubmodulePath = join(managedPath, "vendor/module");
+      await git(managedSubmodulePath, "config", "user.name", "BacklogSmith Test");
+      await git(managedSubmodulePath, "config", "user.email", "test@backlogsmith.local");
+      await writeFile(join(managedSubmodulePath, "module.txt"), "after\n", "utf8");
+      await git(managedSubmodulePath, "add", "module.txt");
+      await git(managedSubmodulePath, "commit", "-m", "Update submodule state");
+      const updatedSubmoduleFingerprint = await manager.reviewFingerprint(dispatch);
+      expect(updatedSubmoduleFingerprint).not.toBe(submoduleFingerprint);
+
+      const finalized = await manager.finalize(
+        dispatch,
+        workPackage.commitMessage,
+        updatedSubmoduleFingerprint,
+      );
+      expect(finalized).toMatchObject({
         status: "ready",
         detail: "Committed package is ready to merge",
       });
+      expect(finalized.acceptedWorktreeFingerprint).toBe(
+        await manager.reviewFingerprint(dispatch),
+      );
       const otherDispatch: DispatchRecord = {
         ...dispatch,
         id: otherDispatchId,
@@ -258,7 +342,10 @@ describe("ManagedWorktreeService", () => {
         packageLogicalId: otherPackage.logicalId,
         packageTitle: otherPackage.title,
       };
-      await expect(manager.finalize(otherDispatch, otherPackage.commitMessage)).resolves.toEqual({
+      const otherFingerprint = await manager.reviewFingerprint(otherDispatch);
+      await expect(
+        manager.finalize(otherDispatch, otherPackage.commitMessage, otherFingerprint),
+      ).resolves.toMatchObject({
         status: "ready",
         detail: "Committed package is ready to merge",
       });
@@ -283,7 +370,8 @@ describe("ManagedWorktreeService", () => {
       await Promise.all([
         rm(baseRoot, { recursive: true, force: true }),
         rm(managedRoot, { recursive: true, force: true }),
+        rm(submoduleRoot, { recursive: true, force: true }),
       ]);
     }
-  });
+  }, 10_000);
 });

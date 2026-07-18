@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { AppStore } from "../src/bun/app-store";
 import { CodexAppServerClient } from "../src/bun/codex";
 import { CodexDispatcher } from "../src/bun/codex-dispatcher";
+import { CodexReviewer } from "../src/bun/codex-reviewer";
 import { DispatchService } from "../src/bun/dispatch-service";
 import { ManagedWorktreeService } from "../src/bun/managed-worktree-service";
 import { ProjectRegistryService } from "../src/bun/project-registry-service";
@@ -117,6 +118,7 @@ try {
   const service = new DispatchService(
     store,
     new CodexDispatcher(client),
+    new CodexReviewer(client),
     new ManagedWorktreeService(registry, managedRoot),
   );
   let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -127,7 +129,13 @@ try {
     );
     service.setListener(() => {
       const dispatch = store.listRepositoryDispatches(project.repositoryId)[0];
-      if (dispatch && ["completed", "failed", "interrupted", "cancelled"].includes(dispatch.status)) {
+      const reviewFinished = dispatch?.status === "completed" &&
+        dispatch.review !== null &&
+        dispatch.review.status !== "running";
+      if (
+        dispatch &&
+        (reviewFinished || ["failed", "interrupted", "cancelled"].includes(dispatch.status))
+      ) {
         if (timeout) {
           clearTimeout(timeout);
           timeout = null;
@@ -147,9 +155,22 @@ try {
   }
   managedPath = running.worktreePath;
 
-  const dispatch = await terminalDispatch;
-  if (dispatch.status !== "completed" || dispatch.mergeStatus !== "ready") {
-    throw new Error(dispatch.error ?? dispatch.mergeDetail);
+  const reviewedDispatch = await terminalDispatch;
+  if (
+    reviewedDispatch.status !== "completed" ||
+    reviewedDispatch.review?.status !== "completed" ||
+    reviewedDispatch.review.recommendation !== "approve"
+  ) {
+    throw new Error(
+      reviewedDispatch.review?.error ??
+        reviewedDispatch.error ??
+        reviewedDispatch.mergeDetail,
+    );
+  }
+  await service.acceptReview({ dispatchId: reviewedDispatch.id });
+  const dispatch = store.getDispatch(reviewedDispatch.id);
+  if (!dispatch || dispatch.mergeStatus !== "ready") {
+    throw new Error(dispatch?.mergeDetail ?? "Accepted dispatch disappeared");
   }
   const [managedContent, managedStatus, managedHead, baseHeadBeforeMerge] = await Promise.all([
     readFile(join(dispatch.worktreePath, "validation.txt"), "utf8"),

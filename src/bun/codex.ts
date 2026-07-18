@@ -72,6 +72,12 @@ interface TurnWaiter {
   timeout: ReturnType<typeof setTimeout>;
 }
 
+interface CodexAppServerClientOptions {
+  planningTurnTimeoutMs?: number;
+  reviewTurnTimeoutMs?: number;
+  workspaceTurnTimeoutMs?: number;
+}
+
 interface StartTurnOptions {
   approvalPolicy: "never";
   cwd: string;
@@ -91,6 +97,7 @@ interface ThreadListPage {
 const CHATGPT_MAC_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex";
 const BACKLOGSMITH_CODEX_MODEL = "gpt-5.3-codex-spark";
 const PLANNING_TURN_TIMEOUT_MS = 180_000;
+const REVIEW_TURN_TIMEOUT_MS = 10 * 60_000;
 const WORKSPACE_TURN_TIMEOUT_MS = 30 * 60_000;
 
 async function readText(stream: ReadableStream<Uint8Array>): Promise<string> {
@@ -194,6 +201,7 @@ export class CodexAppServerClient {
   private client: JsonRpcProcess | null = null;
   private clientCommand: string | null = null;
   private connectionPromise: Promise<void> | null = null;
+  private readonly abandonedTurns = new Set<string>();
   private readonly completedTurns = new Map<string, TurnCompletion>();
   private readonly turnMessages = new Map<string, string[]>();
   private readonly turnWaiters = new Map<string, TurnWaiter>();
@@ -204,6 +212,7 @@ export class CodexAppServerClient {
       "app-server",
       "--stdio",
     ],
+    private readonly options: CodexAppServerClientOptions = {},
   ) {}
 
   async connect(command: string): Promise<AppServerProbeResult> {
@@ -284,7 +293,7 @@ export class CodexAppServerClient {
       outputSchema,
       prompt,
       sandbox: "read-only",
-      timeoutMs: PLANNING_TURN_TIMEOUT_MS,
+      timeoutMs: this.options.planningTurnTimeoutMs ?? PLANNING_TURN_TIMEOUT_MS,
     });
     const responseText = await turn.completion;
 
@@ -315,7 +324,67 @@ export class CodexAppServerClient {
       outputSchema,
       prompt,
       sandbox: "workspace-write",
-      timeoutMs: WORKSPACE_TURN_TIMEOUT_MS,
+      timeoutMs: this.options.workspaceTurnTimeoutMs ?? WORKSPACE_TURN_TIMEOUT_MS,
+    });
+  }
+
+  async startWorkspaceFollowupTurn(
+    command: string,
+    threadId: string,
+    cwd: string,
+    prompt: string,
+    outputSchema?: Record<string, unknown>,
+  ): Promise<StartedWorkspaceTurnResult> {
+    await this.requireChatgpt(command, "revising dispatched tasks");
+    const options: StartTurnOptions = {
+      approvalPolicy: "never",
+      cwd,
+      developerInstructions:
+        "The BacklogSmith user explicitly requested changes to an existing approved package. Continue only that package in its existing managed worktree and thread. Preserve correct prior work and unrelated changes, address every supplied feedback item, revalidate the complete package, leave all changes uncommitted for BacklogSmith to finalize, and never commit, push, or merge.",
+      ephemeral: false,
+      outputSchema,
+      prompt,
+      sandbox: "workspace-write",
+      timeoutMs: this.options.workspaceTurnTimeoutMs ?? WORKSPACE_TURN_TIMEOUT_MS,
+    };
+    const resumed = await this.requireClient().request<{
+      model: string;
+      thread: { id: string };
+    }>("thread/resume", {
+      threadId,
+      model: BACKLOGSMITH_CODEX_MODEL,
+      cwd,
+      approvalPolicy: options.approvalPolicy,
+      sandbox: options.sandbox,
+      developerInstructions: options.developerInstructions,
+    });
+    if (resumed.thread.id !== threadId) {
+      throw new Error("Codex resumed an unexpected dispatch thread");
+    }
+    return await this.startTurnOnThread(
+      resumed.thread.id,
+      resumed.model,
+      options,
+    );
+  }
+
+  async startReviewTurn(
+    command: string,
+    cwd: string,
+    prompt: string,
+    outputSchema: Record<string, unknown>,
+  ): Promise<StartedWorkspaceTurnResult> {
+    await this.requireChatgpt(command, "reviewing dispatched tasks");
+    return await this.startTurn({
+      approvalPolicy: "never",
+      cwd,
+      developerInstructions:
+        "You are BacklogSmith's independent acceptance reviewer. Inspect the managed worktree and its uncommitted diff, but never modify files, create commits, or trust the implementation agent's summary without evidence. Evaluate every supplied acceptance criterion and return only the requested structured result.",
+      ephemeral: true,
+      outputSchema,
+      prompt,
+      sandbox: "read-only",
+      timeoutMs: this.options.reviewTurnTimeoutMs ?? REVIEW_TURN_TIMEOUT_MS,
     });
   }
 
@@ -335,6 +404,7 @@ export class CodexAppServerClient {
     const client = this.client;
     this.client = null;
     this.clientCommand = null;
+    this.abandonedTurns.clear();
     this.completedTurns.clear();
     this.turnMessages.clear();
     for (const waiter of this.turnWaiters.values()) {
@@ -421,6 +491,19 @@ export class CodexAppServerClient {
       serviceName: "backlogsmith",
       developerInstructions: options.developerInstructions,
     });
+    return await this.startTurnOnThread(
+      threadResult.thread.id,
+      threadResult.model,
+      options,
+    );
+  }
+
+  private async startTurnOnThread(
+    threadId: string,
+    model: string,
+    options: StartTurnOptions,
+  ): Promise<StartedWorkspaceTurnResult> {
+    const client = this.requireClient();
     const turnResult = await client.request<{
       turn: {
         id: string;
@@ -429,7 +512,7 @@ export class CodexAppServerClient {
         error?: { message?: string } | null;
       };
     }>("turn/start", {
-      threadId: threadResult.thread.id,
+      threadId,
       input: [{ type: "text", text: options.prompt, text_elements: [] }],
       ...(options.outputSchema ? { outputSchema: options.outputSchema } : {}),
     });
@@ -445,12 +528,12 @@ export class CodexAppServerClient {
         new Error(turn.error?.message ?? `Codex turn ended with status ${turn.status}`),
       );
     } else {
-      completion = this.waitForTurn(turn.id, options.timeoutMs);
+      completion = this.waitForTurn(threadId, turn.id, options.timeoutMs);
     }
     return {
-      threadId: threadResult.thread.id,
+      threadId,
       turnId: turn.id,
-      model: threadResult.model,
+      model,
       completion,
     };
   }
@@ -460,6 +543,12 @@ export class CodexAppServerClient {
       return;
     }
     if (method === "item/completed") {
+      if (
+        typeof params.turnId === "string" &&
+        this.abandonedTurns.has(params.turnId)
+      ) {
+        return;
+      }
       const item = params.item;
       if (
         typeof params.turnId === "string" &&
@@ -497,7 +586,11 @@ export class CodexAppServerClient {
     });
   }
 
-  private waitForTurn(turnId: string, timeoutMs: number): Promise<string> {
+  private waitForTurn(
+    threadId: string,
+    turnId: string,
+    timeoutMs: number,
+  ): Promise<string> {
     const completed = this.completedTurns.get(turnId);
     if (completed) {
       this.completedTurns.delete(turnId);
@@ -511,6 +604,11 @@ export class CodexAppServerClient {
     return new Promise<string>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.turnWaiters.delete(turnId);
+        this.turnMessages.delete(turnId);
+        this.abandonedTurns.add(turnId);
+        void this.client
+          ?.request("turn/interrupt", { threadId, turnId })
+          .catch(() => undefined);
         reject(new Error("Codex turn timed out"));
       }, timeoutMs);
       this.turnWaiters.set(turnId, { resolve, reject, timeout });
@@ -518,6 +616,10 @@ export class CodexAppServerClient {
   }
 
   private finishTurn(turnId: string, completion: TurnCompletion): void {
+    if (this.abandonedTurns.delete(turnId)) {
+      this.turnMessages.delete(turnId);
+      return;
+    }
     const waiter = this.turnWaiters.get(turnId);
     if (!waiter) {
       this.completedTurns.set(turnId, completion);

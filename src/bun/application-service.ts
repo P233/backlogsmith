@@ -49,6 +49,7 @@ export class ApplicationService {
       workspace: registered ? this.tasks.load(registered) : null,
       planning: this.planning.getState(registered?.selected.worktreeId ?? null),
       activeDispatches: this.store.listActiveDispatches(),
+      activeReviewCount: this.dispatch.activeReviewCount(),
     };
   }
 
@@ -109,6 +110,21 @@ export class ApplicationService {
 
   async cancelDispatch(input: unknown): Promise<ApplicationSnapshot> {
     await this.dispatch.cancel(input);
+    return this.getSnapshot();
+  }
+
+  async reviewDispatch(input: unknown): Promise<ApplicationSnapshot> {
+    await this.dispatch.review(input);
+    return this.getSnapshot();
+  }
+
+  async acceptDispatchReview(input: unknown): Promise<ApplicationSnapshot> {
+    await this.dispatch.acceptReview(input);
+    return this.getSnapshot();
+  }
+
+  async requestDispatchChanges(input: unknown): Promise<ApplicationSnapshot> {
+    await this.dispatch.requestChanges(input);
     return this.getSnapshot();
   }
 

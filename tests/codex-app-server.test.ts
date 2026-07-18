@@ -48,6 +48,65 @@ describe("CodexAppServerClient", () => {
     );
   });
 
+  test("resumes an existing workspace thread for a package revision", async () => {
+    client = new CodexAppServerClient(() => [process.execPath, fixture]);
+    const initial = await client.startWorkspaceTurn(
+      "fake-codex",
+      "/repo",
+      "Implement the approved item",
+    );
+    await initial.completion;
+
+    const revision = await client.startWorkspaceFollowupTurn(
+      "fake-codex",
+      initial.threadId,
+      "/repo",
+      "Apply the requested package changes",
+    );
+    expect(revision).toMatchObject({
+      threadId: initial.threadId,
+      turnId: "turn-workspace-2",
+      model: "gpt-5.3-codex-spark",
+    });
+    await expect(revision.completion).resolves.toBe(
+      "Implemented the approved plan items and ran tests.",
+    );
+  });
+
+  test("starts an ephemeral read-only acceptance review", async () => {
+    client = new CodexAppServerClient(() => [process.execPath, fixture]);
+    const turn = await client.startReviewTurn(
+      "fake-codex",
+      "/repo",
+      "Review the completed package",
+      { type: "object" },
+    );
+    expect(turn).toMatchObject({
+      threadId: "thread-review",
+      turnId: "turn-review",
+      model: "gpt-5.3-codex-spark",
+    });
+    await expect(turn.completion).resolves.toBe(
+      JSON.stringify({ summary: "Independent review result" }),
+    );
+  });
+
+  test("interrupts and forgets an acceptance review after its timeout", async () => {
+    client = new CodexAppServerClient(
+      () => [process.execPath, fixture, "--slow-review"],
+      { reviewTurnTimeoutMs: 10 },
+    );
+    const turn = await client.startReviewTurn(
+      "fake-codex",
+      "/repo",
+      "Review the completed package",
+      { type: "object" },
+    );
+
+    await expect(turn.completion).rejects.toThrow("Codex turn timed out");
+    await Bun.sleep(10);
+  });
+
   test("interrupts an active workspace turn through the App Server protocol", async () => {
     client = new CodexAppServerClient(() => [
       process.execPath,

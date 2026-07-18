@@ -14,6 +14,7 @@ interface PlanViewProps {
   onDispatch: (workPackage: WorkPackage) => Promise<void>;
   onMerge: (dispatch: DispatchRecord) => Promise<void>;
   onReplan: () => Promise<void>;
+  onReview: (dispatch: DispatchRecord) => void;
   plan: PlanRecord;
   planning: PlanningState;
 }
@@ -25,6 +26,7 @@ export const PlanView = memo(function PlanView({
   onDispatch,
   onMerge,
   onReplan,
+  onReview,
   plan,
   planning,
 }: PlanViewProps) {
@@ -113,6 +115,7 @@ export const PlanView = memo(function PlanView({
             dispatch?.status === "cancelling";
           const retryable = dispatch ? isDispatchRetryable(dispatch) : false;
           const readyToMerge = dispatch?.mergeStatus === "ready";
+          const reviewAvailable = Boolean(dispatch?.threadId);
           const alreadyDispatched = dispatch && !retryable;
           const dispatchLabel = busyPackageId === workPackage.id
             ? "Creating worktree…"
@@ -170,6 +173,20 @@ export const PlanView = memo(function PlanView({
                   >
                     {readyToMerge ? "Merge into base" : dispatchLabel}
                   </button>
+                  {dispatch && reviewAvailable ? (
+                    <button
+                      className="bs-button bs-button--secondary"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onReview(dispatch)}
+                    >
+                      {dispatch.review?.status === "running"
+                        ? "Reviewing…"
+                        : active
+                          ? "Package details"
+                          : "Review report"}
+                    </button>
+                  ) : null}
                   {!dependenciesReady ? <small>Merge dependencies first</small> : null}
                   {plan.repositoryDirty ? <small>Base worktree must be clean</small> : null}
                 </div>

@@ -61,7 +61,7 @@ describe("persisted record compatibility", () => {
     ]);
   });
 
-  test("derives a logical package identity for a schema v1 dispatch", () => {
+  test("upgrades a schema v1 dispatch to package revision data", () => {
     const dispatch = parseStoredDispatch(JSON.stringify({
       schemaVersion: 1,
       id: "d4978442-f4bd-43ad-8db2-69784a84990f",
@@ -96,5 +96,15 @@ describe("persisted record compatibility", () => {
     }));
 
     expect(dispatch.packageLogicalId).toBe(`legacy:${planId}:legacy-package`);
+    expect(dispatch).toMatchObject({
+      schemaVersion: 3,
+      revisionNumber: 1,
+      revisionStartedAt: "2026-07-16T12:00:00.000Z",
+      revisionFeedback: [],
+      pendingFeedback: [],
+      revisions: [],
+      reviewRequired: false,
+      review: null,
+    });
   });
 });

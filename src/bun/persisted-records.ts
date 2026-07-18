@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { DispatchRecord, PlanRecord } from "../shared/rpc";
+import { MAX_DISPATCH_REVIEW_CRITERIA } from "./dispatch-review-criteria";
 import type { RepositoryContextSnapshot } from "./repository-context";
 
 const planSourceTaskSchema = z.object({
@@ -92,8 +93,59 @@ const dispatchStatusSchema = z.enum([
   "interrupted",
 ]);
 
+const dispatchReviewSchema = z.object({
+  status: z.enum(["running", "completed", "failed", "accepted"]),
+  requestedAt: z.string(),
+  completedAt: z.string().nullable(),
+  acceptedAt: z.string().nullable(),
+  threadId: z.string().nullable(),
+  model: z.string().nullable(),
+  summary: z.string().max(8_000).nullable(),
+  recommendation: z.enum(["approve", "changes_required", "manual_review"]).nullable(),
+  criteria: z.array(z.object({
+    criterionId: z.string().min(1).max(256),
+    source: z.enum(["package", "revision"]).default("package"),
+    planItemIndex: z.number().int().nonnegative(),
+    planItemTitle: z.string().max(1_000),
+    criterion: z.string().max(2_000),
+    verdict: z.enum(["passed", "partial", "failed", "not_verified"]),
+    evidence: z.array(z.string().max(2_000)).max(20),
+    gap: z.string().max(2_000).nullable(),
+  })).max(MAX_DISPATCH_REVIEW_CRITERIA),
+  changedFiles: z.array(z.string().max(2_000)).max(500),
+  validation: z.array(z.string().max(2_000)).max(100),
+  gaps: z.array(z.string().max(2_000)).max(100),
+  risks: z.array(z.string().max(2_000)).max(100),
+  worktreeFingerprint: z.string().nullable(),
+  acceptedWorktreeFingerprint: z.string().nullable().optional(),
+  error: z.string().max(4_000).nullable(),
+});
+
+const dispatchFeedbackSchema = z.object({
+  id: z.string().uuid(),
+  content: z.string().trim().min(1).max(20_000),
+  requestedAt: z.string(),
+});
+
+const dispatchRevisionSchema = z.object({
+  number: z.number().int().positive(),
+  feedback: z.array(dispatchFeedbackSchema).max(100),
+  startedAt: z.string(),
+  completedAt: z.string(),
+  threadId: z.string().nullable(),
+  turnId: z.string().nullable(),
+  model: z.string().nullable(),
+  status: dispatchStatusSchema,
+  agentOutcome: z.enum(["succeeded", "blocked", "failed"]).nullable(),
+  finalResponse: z.string().nullable(),
+  validation: z.array(z.string()),
+  risks: z.array(z.string()),
+  review: dispatchReviewSchema.nullable(),
+  error: z.string().nullable(),
+});
+
 const dispatchRecordSchema = z.object({
-  schemaVersion: z.literal(1).default(1),
+  schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1),
   id: z.string().uuid(),
   providerId: z.string().min(1).default("codex"),
   repositoryId: z.string().uuid(),
@@ -113,6 +165,11 @@ const dispatchRecordSchema = z.object({
     prompt: z.string(),
     acceptanceCriteria: z.array(z.string()),
   })),
+  revisionNumber: z.number().int().positive().optional(),
+  revisionStartedAt: z.string().optional(),
+  revisionFeedback: z.array(dispatchFeedbackSchema).max(100).optional(),
+  pendingFeedback: z.array(dispatchFeedbackSchema).max(100).optional(),
+  revisions: z.array(dispatchRevisionSchema).optional(),
   threadId: z.string().nullable(),
   turnId: z.string().nullable(),
   model: z.string().nullable(),
@@ -121,6 +178,8 @@ const dispatchRecordSchema = z.object({
   finalResponse: z.string().nullable(),
   validation: z.array(z.string()).default([]),
   risks: z.array(z.string()).default([]),
+  reviewRequired: z.boolean().optional(),
+  review: dispatchReviewSchema.nullable().optional(),
   error: z.string().nullable(),
   mergeStatus: z.enum(["unavailable", "ready", "blocked", "merged"]),
   mergeDetail: z.string(),
@@ -188,10 +247,34 @@ export function parseStoredPlan(value: string): PlanRecord {
 
 export function parseStoredDispatch(value: string): DispatchRecord {
   const parsed = dispatchRecordSchema.parse(parseJson(value, "dispatch"));
+  const review = parsed.review
+    ? {
+        ...parsed.review,
+        acceptedWorktreeFingerprint:
+          parsed.review.acceptedWorktreeFingerprint ?? null,
+      }
+    : null;
   return {
     ...parsed,
+    schemaVersion: 3,
     packageLogicalId: parsed.packageLogicalId ??
       `legacy:${parsed.planId}:${parsed.packageId}`,
+    revisionNumber: parsed.revisionNumber ?? 1,
+    revisionStartedAt: parsed.revisionStartedAt ?? parsed.createdAt,
+    revisionFeedback: parsed.revisionFeedback ?? [],
+    pendingFeedback: parsed.pendingFeedback ?? [],
+    revisions: (parsed.revisions ?? []).map((revision) => ({
+      ...revision,
+      review: revision.review
+        ? {
+            ...revision.review,
+            acceptedWorktreeFingerprint:
+              revision.review.acceptedWorktreeFingerprint ?? null,
+          }
+        : null,
+    })),
+    reviewRequired: parsed.reviewRequired ?? parsed.schemaVersion === 3,
+    review,
   } as DispatchRecord;
 }
 

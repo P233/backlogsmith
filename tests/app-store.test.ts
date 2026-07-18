@@ -109,7 +109,7 @@ describe("AppStore", () => {
     const store = new AppStore(":memory:");
     store.saveProject(project());
     const dispatch: DispatchRecord = {
-      schemaVersion: 1,
+      schemaVersion: 3,
       id: "d4978442-f4bd-43ad-8db2-69784a84990f",
       providerId: "codex",
       repositoryId,
@@ -124,6 +124,15 @@ describe("AppStore", () => {
       packageTitle: "Recovery",
       repositoryHead: "abc123",
       items: [],
+      revisionNumber: 2,
+      revisionStartedAt: "2026-07-15T15:00:00.000Z",
+      revisionFeedback: [{
+        id: "f25e4ba0-a24c-4693-8259-d0dc0f77ed4e",
+        content: "Preserve this interrupted revision request.",
+        requestedAt: "2026-07-15T15:00:00.000Z",
+      }],
+      pendingFeedback: [],
+      revisions: [],
       threadId: "thread-1",
       turnId: "turn-1",
       model: "test-model",
@@ -132,6 +141,8 @@ describe("AppStore", () => {
       finalResponse: null,
       validation: [],
       risks: [],
+      reviewRequired: true,
+      review: null,
       error: null,
       mergeStatus: "unavailable",
       mergeDetail: "The coding task has not completed",
@@ -160,7 +171,57 @@ describe("AppStore", () => {
     expect(store.listDispatches(worktreeId)[0]).toMatchObject({
       status: "interrupted",
       error: "Previous session ended",
+      pendingFeedback: [{
+        content: "Preserve this interrupted revision request.",
+      }],
       updatedAt: "2026-07-15T16:00:00.000Z",
+    });
+
+    const reviewing: DispatchRecord = {
+      ...dispatch,
+      id: "7d438930-604f-4bb5-949b-6d1e9f6d52c0",
+      status: "completed",
+      agentOutcome: "succeeded",
+      revisionNumber: 1,
+      revisionFeedback: [],
+      pendingFeedback: [],
+      review: {
+        status: "running",
+        requestedAt: "2026-07-15T16:10:00.000Z",
+        completedAt: null,
+        acceptedAt: null,
+        threadId: "review-thread",
+        model: "review-model",
+        summary: null,
+        recommendation: null,
+        criteria: [],
+        changedFiles: [],
+        validation: [],
+        gaps: [],
+        risks: [],
+        worktreeFingerprint: "fingerprint",
+        acceptedWorktreeFingerprint: null,
+        error: null,
+      },
+      transitions: [],
+      createdAt: "2026-07-15T16:10:00.000Z",
+      updatedAt: "2026-07-15T16:10:00.000Z",
+    };
+    store.recordDispatch(reviewing);
+    expect(
+      store.interruptRunningReviews(
+        "2026-07-15T16:20:00.000Z",
+        "Review session ended",
+      ),
+    ).toBe(1);
+    expect(store.getDispatch(reviewing.id)).toMatchObject({
+      status: "completed",
+      mergeStatus: "unavailable",
+      review: {
+        status: "failed",
+        error: "Review session ended",
+      },
+      updatedAt: "2026-07-15T16:20:00.000Z",
     });
     store.close();
   });

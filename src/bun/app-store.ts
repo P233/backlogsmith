@@ -544,14 +544,24 @@ export class AppStore {
       )
       .all();
     for (const row of rows) {
-      const dispatch = JSON.parse(row.dispatch_json) as Record<string, unknown>;
-      const updated = {
+      const dispatch = mapDispatch(row);
+      if (!dispatch) {
+        continue;
+      }
+      const pendingFeedback = dispatch.revisionNumber > 1
+        ? [...new Map(
+            [...dispatch.revisionFeedback, ...dispatch.pendingFeedback]
+              .map((feedback) => [feedback.id, feedback]),
+          ).values()]
+        : dispatch.pendingFeedback;
+      const updated: DispatchRecord = {
         ...dispatch,
         status: "interrupted",
         error: message,
+        pendingFeedback,
         updatedAt,
         transitions: [
-          ...(Array.isArray(dispatch.transitions) ? dispatch.transitions : []),
+          ...dispatch.transitions,
           {
             status: "interrupted",
             at: updatedAt,
@@ -569,6 +579,45 @@ export class AppStore {
         .run({ id: row.id, updatedAt, dispatchJson: JSON.stringify(updated) });
     }
     return rows.length;
+  }
+
+  interruptRunningReviews(updatedAt: string, message: string): number {
+    const rows = this.database
+      .query<DispatchRow, []>(
+        `SELECT id, repository_id, worktree_id, project_path, dispatch_json
+         FROM dispatches
+         WHERE status = 'completed'`,
+      )
+      .all();
+    let interrupted = 0;
+    for (const row of rows) {
+      const dispatch = mapDispatch(row);
+      if (!dispatch || dispatch.review?.status !== "running") {
+        continue;
+      }
+      this.updateDispatch({
+        ...dispatch,
+        review: {
+          ...dispatch.review,
+          status: "failed",
+          completedAt: null,
+          acceptedAt: null,
+          summary: null,
+          recommendation: null,
+          criteria: [],
+          changedFiles: [],
+          validation: [],
+          gaps: [],
+          risks: [],
+          error: message,
+        },
+        mergeStatus: "unavailable",
+        mergeDetail: "Independent review was interrupted; run it again",
+        updatedAt,
+      });
+      interrupted += 1;
+    }
+    return interrupted;
   }
 
   close(): void {
@@ -878,5 +927,9 @@ export class AppStore {
     this.migrateDispatchStatuses();
     this.migrateTaskContentAndResetDerivedData();
     this.migrateBlockedDispatchStatus();
+    this.database.exec(`
+      CREATE INDEX IF NOT EXISTS dispatches_repository_created_idx
+      ON dispatches (repository_id, created_at DESC);
+    `);
   }
 }

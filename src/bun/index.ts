@@ -7,6 +7,7 @@ import { ApplicationService } from "./application-service";
 import { CodexAppServerClient } from "./codex";
 import { CodexDispatcher } from "./codex-dispatcher";
 import { CodexPlanner } from "./codex-planner";
+import { CodexReviewer } from "./codex-reviewer";
 import { DispatchService } from "./dispatch-service";
 import { ManagedWorktreeService } from "./managed-worktree-service";
 import { PlanningService } from "./planning-service";
@@ -47,6 +48,7 @@ const managedWorktreeService = new ManagedWorktreeService(
 const dispatchService = new DispatchService(
   store,
   new CodexDispatcher(appServer),
+  new CodexReviewer(appServer),
   managedWorktreeService,
 );
 const applicationService = new ApplicationService(
@@ -67,7 +69,7 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       runValidation: (params) => validationService.run(params),
       stopAppServer: () => {
         if (dispatchService.isActive()) {
-          throw new Error("Codex App Server cannot be stopped while a dispatch is running");
+          throw new Error("Codex App Server cannot be stopped while agent work is active");
         }
         return validationService.stopAppServer();
       },
@@ -90,6 +92,10 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       replan: () => applicationService.replan(),
       startDispatch: (params) => applicationService.startDispatch(params),
       cancelDispatch: (params) => applicationService.cancelDispatch(params),
+      reviewDispatch: (params) => applicationService.reviewDispatch(params),
+      acceptDispatchReview: (params) => applicationService.acceptDispatchReview(params),
+      requestDispatchChanges: (params) =>
+        applicationService.requestDispatchChanges(params),
       mergeDispatch: (params) => applicationService.mergeDispatch(params),
       openCodexTask: (params) => {
         const threadId = applicationService.getCodexThreadId(params);

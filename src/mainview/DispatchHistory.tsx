@@ -18,6 +18,7 @@ interface DispatchHistoryProps {
   onCopyThread: (dispatch: DispatchRecord) => void;
   onMerge: (dispatch: DispatchRecord) => void;
   onOpenThread: (dispatch: DispatchRecord) => void;
+  onReview: (dispatch: DispatchRecord) => void;
 }
 
 export function DispatchHistory({
@@ -27,6 +28,7 @@ export function DispatchHistory({
   onCopyThread,
   onMerge,
   onOpenThread,
+  onReview,
 }: DispatchHistoryProps) {
   return (
     <details className="bs-dispatches">
@@ -111,6 +113,15 @@ export function DispatchHistory({
                     onClick={() => onMerge(dispatch)}
                   >
                     Merge into base
+                  </button>
+                ) : null}
+                {dispatch.threadId ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onReview(dispatch)}
+                  >
+                    {dispatch.status === "running" ? "Package details" : "Review report"}
                   </button>
                 ) : null}
               </div>

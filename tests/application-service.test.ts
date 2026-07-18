@@ -136,12 +136,18 @@ describe("ApplicationService", () => {
         throw new Error("not used");
       },
     }, {
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("not used");
+      },
+    }, {
       create: async () => {
         throw new Error("not used");
       },
       discard: async () => undefined,
       evaluate: async () => ({ status: "blocked", detail: "not used" }),
       finalize: async () => ({ status: "blocked", detail: "not used" }),
+      reviewFingerprint: async () => "not-used",
       merge: async () => {
         throw new Error("not used");
       },
@@ -160,6 +166,7 @@ describe("ApplicationService", () => {
       selectedRepositoryId: null,
       selectedWorktreeId: null,
       workspace: null,
+      activeReviewCount: 0,
     });
     expect(await application.refreshProjects()).toMatchObject({
       discoveredProjects: [{ path: "/repo", name: "repo" }],

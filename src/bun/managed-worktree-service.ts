@@ -1,4 +1,5 @@
-import { mkdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
   DispatchRecord,
@@ -30,6 +31,31 @@ interface ManagedWorktreeDependencies {
   runGit?: (cwd: string, args: string[]) => Promise<GitResult>;
 }
 
+const REVIEW_HASH_CONCURRENCY = 8;
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  operation: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  async function worker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await operation(items[index]!);
+    }
+  }
+  await Promise.all(
+    Array.from(
+      { length: Math.min(concurrency, items.length) },
+      () => worker(),
+    ),
+  );
+  return results;
+}
+
 async function runGit(cwd: string, args: string[]): Promise<GitResult> {
   const process = Bun.spawn(["git", "-C", cwd, ...args], {
     stdout: "pipe",
@@ -43,7 +69,10 @@ async function runGit(cwd: string, args: string[]): Promise<GitResult> {
   if (exitCode !== 0) {
     throw new Error(`Git ${args[0] ?? "command"} failed: ${stderr.trim() || `exit ${exitCode}`}`);
   }
-  return { stdout: stdout.trim(), stderr: stderr.trim() };
+  return {
+    stdout: stdout.replace(/\r?\n$/, ""),
+    stderr: stderr.trim(),
+  };
 }
 
 function slug(value: string): string {
@@ -52,6 +81,15 @@ function slug(value: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 24) || "package";
+}
+
+function reviewFingerprintDigest(
+  head: string,
+  fileHashes: ReadonlyArray<readonly unknown[]>,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify({ fileHashes, head }))
+    .digest("hex");
 }
 
 export class ManagedWorktreeService {
@@ -171,8 +209,19 @@ export class ManagedWorktreeService {
       : { status: "ready", detail: "Base advanced; merge will revalidate conflicts" };
   }
 
-  async finalize(dispatch: DispatchRecord, commitMessage: string): Promise<MergeEvaluation> {
+  async finalize(
+    dispatch: DispatchRecord,
+    commitMessage: string,
+    expectedFingerprint: string,
+  ): Promise<MergeEvaluation & { acceptedWorktreeFingerprint?: string }> {
+    if (await this.reviewFingerprint(dispatch) !== expectedFingerprint) {
+      return {
+        status: "blocked",
+        detail: "The managed worktree changed after review; run the review again",
+      };
+    }
     const managed = await this.registry.resolve(dispatch.worktreeId);
+    let finalizedHead = managed.selected.head;
     if (managed.selected.dirty) {
       if (managed.selected.head !== dispatch.repositoryHead) {
         return {
@@ -182,7 +231,29 @@ export class ManagedWorktreeService {
       }
       try {
         await this.runGit(managed.selected.root, ["add", "--all"]);
+        if (await this.reviewFingerprint(dispatch) !== expectedFingerprint) {
+          return {
+            status: "blocked",
+            detail: "The managed worktree changed while preparing the package commit",
+          };
+        }
+        const reviewedTree = (await this.runGit(
+          managed.selected.root,
+          ["write-tree"],
+        )).stdout;
         await this.runGit(managed.selected.root, ["commit", "-m", commitMessage]);
+        const committed = (await this.runGit(
+          managed.selected.root,
+          ["rev-parse", "HEAD", "HEAD^{tree}"],
+        )).stdout.split("\n");
+        finalizedHead = committed[0] ?? "";
+        const committedTree = committed[1] ?? "";
+        if (committedTree !== reviewedTree) {
+          return {
+            status: "blocked",
+            detail: "A Git hook changed the package while its commit was being created",
+          };
+        }
       } catch (error) {
         return {
           status: "blocked",
@@ -192,7 +263,61 @@ export class ManagedWorktreeService {
         };
       }
     }
-    return await this.evaluate(dispatch);
+    const evaluation = await this.evaluate(dispatch);
+    return evaluation.status === "ready"
+      ? {
+          ...evaluation,
+          acceptedWorktreeFingerprint: reviewFingerprintDigest(
+            finalizedHead,
+            [],
+          ),
+        }
+      : evaluation;
+  }
+
+  async reviewFingerprint(dispatch: DispatchRecord): Promise<string> {
+    const managed = await this.registry.resolve(dispatch.worktreeId);
+    const root = managed.selected.root;
+    const [head, trackedChanges, untrackedFiles] = await Promise.all([
+      this.runGit(root, ["rev-parse", "HEAD"]),
+      this.runGit(root, [
+        "diff",
+        "--name-only",
+        "-z",
+        "--ignore-submodules=none",
+        "HEAD",
+      ]),
+      this.runGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
+    ]);
+    const paths = [...new Set(
+      `${trackedChanges.stdout}\0${untrackedFiles.stdout}`
+        .split("\0")
+        .filter(Boolean),
+    )].sort((left, right) => left.localeCompare(right));
+    const fileHashes = await mapWithConcurrency(
+      paths,
+      REVIEW_HASH_CONCURRENCY,
+      async (path) => {
+        const fileType = await lstat(join(root, path))
+          .then((stats) => ({
+            directory: stats.isDirectory(),
+            executable: (stats.mode & 0o111) !== 0,
+            symbolicLink: stats.isSymbolicLink(),
+          }))
+          .catch(() => null);
+        const hash = await (
+          fileType?.directory
+            ? this.runGit(root, ["submodule", "status", "--", path])
+                .then((result) =>
+                  result.stdout.replace(/^[ +\-U]/, "") || "missing"
+                )
+            : this.runGit(root, ["hash-object", "--no-filters", "--", path])
+                .then((result) => result.stdout)
+        ).catch(() => "missing");
+        return [path, hash, fileType] as const;
+      },
+    );
+    return reviewFingerprintDigest(head.stdout, fileHashes);
   }
 
   async merge(dispatch: DispatchRecord): Promise<string> {
