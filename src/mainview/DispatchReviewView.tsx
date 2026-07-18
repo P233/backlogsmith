@@ -23,6 +23,7 @@ interface DispatchReviewViewProps {
   dispatch: DispatchRecord;
   onAccept: (dispatch: DispatchRecord) => Promise<void>;
   onBack: () => void;
+  onDiscuss: (dispatch: DispatchRecord) => void;
   onMerge: (dispatch: DispatchRecord) => Promise<void>;
   onOpenThread: (dispatch: DispatchRecord) => Promise<void>;
   onRequestChanges: (dispatch: DispatchRecord, content: string) => Promise<boolean>;
@@ -72,6 +73,7 @@ export function DispatchReviewView({
   dispatch,
   onAccept,
   onBack,
+  onDiscuss,
   onMerge,
   onOpenThread,
   onRequestChanges,
@@ -152,6 +154,19 @@ export function DispatchReviewView({
           <p>Revision {dispatch.revisionNumber} · {dispatch.mergeDetail}</p>
         </div>
         <div className="bs-review__actions">
+          {dispatch.threadId &&
+              dispatch.status !== "starting" &&
+              dispatch.status !== "running" &&
+              dispatch.status !== "cancelling" ? (
+            <button
+              className="bs-button bs-button--ghost"
+              type="button"
+              disabled={isBusy}
+              onClick={() => onDiscuss(dispatch)}
+            >
+              Discuss
+            </button>
+          ) : null}
           {dispatch.threadId && review?.status !== "accepted" && dispatch.mergedAt === null ? (
             <button
               className="bs-button bs-button--ghost"

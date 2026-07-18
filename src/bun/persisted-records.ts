@@ -1,7 +1,13 @@
 import { z } from "zod";
-import type { DispatchRecord, PlanRecord } from "../shared/rpc";
+import type {
+  ConsultationRecord,
+  DispatchRecord,
+  PlanRecord,
+} from "../shared/rpc";
 import { MAX_DISPATCH_REVIEW_CRITERIA } from "./dispatch-review-criteria";
 import type { RepositoryContextSnapshot } from "./repository-context";
+
+export const MAX_CONSULTATION_TURNS = 200;
 
 const planSourceTaskSchema = z.object({
   id: z.string().uuid(),
@@ -195,6 +201,69 @@ const dispatchRecordSchema = z.object({
   updatedAt: z.string(),
 });
 
+const consultationResponseSchema = z.object({
+  answer: z.string().trim().min(1).max(12_000),
+  evidence: z.array(z.object({
+    path: z.string().trim().min(1).max(1_000),
+    detail: z.string().trim().min(1).max(2_000),
+  })).max(30),
+  options: z.array(z.object({
+    title: z.string().trim().min(1).max(200),
+    description: z.string().trim().min(1).max(4_000),
+    tradeoffs: z.string().trim().min(1).max(4_000),
+  })).max(12),
+  recommendation: z.string().trim().min(1).max(8_000),
+  openQuestions: z.array(z.string().trim().min(1).max(2_000)).max(20),
+  proposedTasks: z.array(z.object({
+    title: z.string().trim().min(1).max(200),
+    details: z.string().trim().min(1).max(8_000),
+  })).max(20),
+});
+
+const consultationStatusSchema = z.enum([
+  "starting",
+  "running",
+  "completed",
+  "failed",
+  "interrupted",
+]);
+
+const consultationRecordSchema = z.object({
+  schemaVersion: z.literal(1),
+  id: z.string().uuid(),
+  repositoryId: z.string().uuid(),
+  worktreeId: z.string().uuid(),
+  worktreePath: z.string().min(1),
+  repositoryHead: z.string(),
+  repositoryDirty: z.boolean(),
+  contextFingerprint: z.string(),
+  scope: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("project") }),
+    z.object({
+      kind: z.literal("package"),
+      dispatchId: z.string().uuid(),
+      packageTitle: z.string().trim().min(1).max(1_000),
+    }),
+  ]),
+  title: z.string().trim().min(1).max(200),
+  threadId: z.string().nullable(),
+  model: z.string().nullable(),
+  status: consultationStatusSchema,
+  turns: z.array(z.object({
+    id: z.string().uuid(),
+    question: z.string().trim().min(1).max(20_000),
+    status: consultationStatusSchema,
+    response: consultationResponseSchema.nullable(),
+    codexTurnId: z.string().nullable(),
+    model: z.string().nullable(),
+    error: z.string().max(4_000).nullable(),
+    createdAt: z.string(),
+    completedAt: z.string().nullable(),
+  })).min(1).max(MAX_CONSULTATION_TURNS),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
 function parseJson(value: string, recordType: string): unknown {
   try {
     return JSON.parse(value) as unknown;
@@ -276,6 +345,12 @@ export function parseStoredDispatch(value: string): DispatchRecord {
     reviewRequired: parsed.reviewRequired ?? parsed.schemaVersion === 3,
     review,
   } as DispatchRecord;
+}
+
+export function parseStoredConsultation(value: string): ConsultationRecord {
+  return consultationRecordSchema.parse(
+    parseJson(value, "consultation"),
+  ) as ConsultationRecord;
 }
 
 export function parseStoredRepositoryContext(value: string): RepositoryContextSnapshot {

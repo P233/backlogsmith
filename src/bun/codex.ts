@@ -328,6 +328,66 @@ export class CodexAppServerClient {
     });
   }
 
+  async startConsultationTurn(
+    command: string,
+    cwd: string,
+    prompt: string,
+    outputSchema: Record<string, unknown>,
+  ): Promise<StartedWorkspaceTurnResult> {
+    await this.requireChatgpt(command, "exploring a repository");
+    return await this.startTurn({
+      approvalPolicy: "never",
+      cwd,
+      developerInstructions:
+        "You are BacklogSmith's repository advisor. This is a strictly read-only consultation. Inspect only the repository evidence needed to answer the user's question, never modify files or create commits, distinguish observed facts from inference, and return only the requested structured result.",
+      ephemeral: false,
+      outputSchema,
+      prompt,
+      sandbox: "read-only",
+      timeoutMs: this.options.workspaceTurnTimeoutMs ?? WORKSPACE_TURN_TIMEOUT_MS,
+    });
+  }
+
+  async startConsultationFollowupTurn(
+    command: string,
+    threadId: string,
+    cwd: string,
+    prompt: string,
+    outputSchema: Record<string, unknown>,
+  ): Promise<StartedWorkspaceTurnResult> {
+    await this.requireChatgpt(command, "continuing a repository consultation");
+    const options: StartTurnOptions = {
+      approvalPolicy: "never",
+      cwd,
+      developerInstructions:
+        "You are continuing a BacklogSmith repository consultation. Work strictly read-only in the current repository state. Answer the new question using targeted code evidence and the existing conversation, never modify files or create commits, distinguish observed facts from inference, and return only the requested structured result.",
+      ephemeral: false,
+      outputSchema,
+      prompt,
+      sandbox: "read-only",
+      timeoutMs: this.options.workspaceTurnTimeoutMs ?? WORKSPACE_TURN_TIMEOUT_MS,
+    };
+    const resumed = await this.requireClient().request<{
+      model: string;
+      thread: { id: string };
+    }>("thread/resume", {
+      threadId,
+      model: BACKLOGSMITH_CODEX_MODEL,
+      cwd,
+      approvalPolicy: options.approvalPolicy,
+      sandbox: options.sandbox,
+      developerInstructions: options.developerInstructions,
+    });
+    if (resumed.thread.id !== threadId) {
+      throw new Error("Codex resumed an unexpected consultation thread");
+    }
+    return await this.startTurnOnThread(
+      resumed.thread.id,
+      resumed.model,
+      options,
+    );
+  }
+
   async startWorkspaceFollowupTurn(
     command: string,
     threadId: string,

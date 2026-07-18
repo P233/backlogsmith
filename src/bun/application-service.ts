@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ApplicationSnapshot } from "../shared/rpc";
 import type { AppStore } from "./app-store";
+import type { ConsultationService } from "./consultation-service";
 import type { DispatchService } from "./dispatch-service";
 import type { PlanningService } from "./planning-service";
 import type { ProjectDiscoveryService } from "./project-discovery-service";
@@ -26,8 +27,10 @@ export class ApplicationService {
     private readonly tasks: TaskService,
     private readonly planning: PlanningService,
     private readonly dispatch: DispatchService,
+    private readonly consultations: ConsultationService,
   ) {
     this.planning.setListener(() => this.publishCurrent());
+    this.consultations.setListener(() => this.publishCurrent());
   }
 
   setListener(listener: (snapshot: ApplicationSnapshot) => void): void {
@@ -50,6 +53,7 @@ export class ApplicationService {
       planning: this.planning.getState(registered?.selected.worktreeId ?? null),
       activeDispatches: this.store.listActiveDispatches(),
       activeReviewCount: this.dispatch.activeReviewCount(),
+      activeConsultationCount: this.consultations.activeCount(),
     };
   }
 
@@ -124,7 +128,29 @@ export class ApplicationService {
   }
 
   async requestDispatchChanges(input: unknown): Promise<ApplicationSnapshot> {
+    const dispatchId = dispatchIdSchema.parse(
+      (input as { dispatchId?: unknown })?.dispatchId,
+    );
+    this.consultations.assertPackageMutationAllowed(dispatchId);
     await this.dispatch.requestChanges(input);
+    return this.getSnapshot();
+  }
+
+  async startConsultation(input: unknown): Promise<ApplicationSnapshot> {
+    const registered = await this.requireSelection();
+    await this.consultations.start(registered, input);
+    return this.getSnapshot();
+  }
+
+  async continueConsultation(input: unknown): Promise<ApplicationSnapshot> {
+    const registered = await this.requireSelection();
+    await this.consultations.continue(registered, input);
+    return this.getSnapshot();
+  }
+
+  async cancelConsultation(input: unknown): Promise<ApplicationSnapshot> {
+    const registered = await this.requireSelection();
+    await this.consultations.cancel(registered, input);
     return this.getSnapshot();
   }
 

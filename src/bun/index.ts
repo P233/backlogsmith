@@ -5,10 +5,12 @@ import type { BacklogSmithRPC } from "../shared/rpc";
 import { AppStore } from "./app-store";
 import { ApplicationService } from "./application-service";
 import { CodexAppServerClient } from "./codex";
+import { CodexConsultant } from "./codex-consultant";
 import { CodexDispatcher } from "./codex-dispatcher";
 import { CodexPlanner } from "./codex-planner";
 import { CodexReviewer } from "./codex-reviewer";
 import { DispatchService } from "./dispatch-service";
+import { ConsultationService } from "./consultation-service";
 import { ManagedWorktreeService } from "./managed-worktree-service";
 import { PlanningService } from "./planning-service";
 import { ProjectDiscoveryService } from "./project-discovery-service";
@@ -69,6 +71,11 @@ const dispatchService = new DispatchService(
   new CodexReviewer(appServer),
   managedWorktreeService,
 );
+const consultationService = new ConsultationService(
+  store,
+  new CodexConsultant(appServer),
+  projectRegistryService,
+);
 const applicationService = new ApplicationService(
   store,
   projectDiscoveryService,
@@ -76,8 +83,10 @@ const applicationService = new ApplicationService(
   taskService,
   planningService,
   dispatchService,
+  consultationService,
 );
 dispatchService.recoverInterrupted();
+consultationService.recoverInterrupted();
 
 const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
   maxRequestTime: 240_000,
@@ -86,7 +95,7 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       getValidationStatus: () => validationService.getSnapshot(),
       runValidation: (params) => validationService.run(params),
       stopAppServer: () => {
-        if (dispatchService.isActive()) {
+        if (dispatchService.isActive() || consultationService.isActive()) {
           throw new Error("Codex App Server cannot be stopped while agent work is active");
         }
         return validationService.stopAppServer();
@@ -114,6 +123,11 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       acceptDispatchReview: (params) => applicationService.acceptDispatchReview(params),
       requestDispatchChanges: (params) =>
         applicationService.requestDispatchChanges(params),
+      startConsultation: (params) => applicationService.startConsultation(params),
+      continueConsultation: (params) =>
+        applicationService.continueConsultation(params),
+      cancelConsultation: (params) =>
+        applicationService.cancelConsultation(params),
       mergeDispatch: (params) => applicationService.mergeDispatch(params),
       openCodexTask: (params) => {
         const threadId = applicationService.getCodexThreadId(params);
@@ -156,7 +170,10 @@ mainWindow.on("close", () => {
   }
   isClosing = true;
   planningService.stop();
-  void dispatchService.prepareForShutdown(() => appServer.stop()).finally(() => {
+  void Promise.allSettled([
+    consultationService.prepareForShutdown(() => appServer.stop()),
+    dispatchService.prepareForShutdown(async () => undefined),
+  ]).finally(() => {
     store.close();
     Utils.quit();
   });

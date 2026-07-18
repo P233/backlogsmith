@@ -21,5 +21,6 @@ export function createWorkspaceSnapshot(
     tasks,
     currentPlan,
     dispatches: store.listRepositoryDispatches(project.repositoryId),
+    consultations: store.listRepositoryConsultations(project.repositoryId),
   };
 }

@@ -61,6 +61,7 @@ describe("TaskService", () => {
       tasks: [],
       currentPlan: null,
       dispatches: [],
+      consultations: [],
     });
     store.close();
   });

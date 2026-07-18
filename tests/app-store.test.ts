@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppStore } from "../src/bun/app-store";
 import type {
+  ConsultationRecord,
   DispatchRecord,
   ProjectRecord,
   TaskItem,
@@ -226,6 +227,65 @@ describe("AppStore", () => {
     store.close();
   });
 
+  test("persists consultation turns and recovers an unfinished consultation", () => {
+    const store = new AppStore(":memory:");
+    store.saveProject(project());
+    const consultation: ConsultationRecord = {
+      schemaVersion: 1,
+      id: "d4978442-f4bd-43ad-8db2-69784a84990f",
+      repositoryId,
+      worktreeId,
+      worktreePath: "/repo",
+      repositoryHead: "abc123",
+      repositoryDirty: false,
+      contextFingerprint: "context-1",
+      scope: { kind: "project" },
+      title: "Explore the architecture",
+      threadId: "thread-consultation",
+      model: "test-model",
+      status: "running",
+      turns: [{
+        id: "7d438930-604f-4bb5-949b-6d1e9f6d52c0",
+        question: "Which architecture direction is feasible?",
+        status: "running",
+        response: null,
+        codexTurnId: "turn-consultation",
+        model: "test-model",
+        error: null,
+        createdAt: "2026-07-18T10:00:00.000Z",
+        completedAt: null,
+      }],
+      createdAt: "2026-07-18T10:00:00.000Z",
+      updatedAt: "2026-07-18T10:00:00.000Z",
+    };
+
+    store.recordConsultation(consultation);
+    expect(store.listRepositoryConsultations(repositoryId)).toEqual([consultation]);
+    expect(store.getConsultation(consultation.id)).toEqual(consultation);
+    expect(store.countActiveConsultations()).toBe(1);
+    expect(store.interruptActiveConsultations(
+      "2026-07-18T11:00:00.000Z",
+      "Previous session ended",
+    )).toBe(1);
+    expect(store.getConsultation(consultation.id)).toMatchObject({
+      status: "interrupted",
+      turns: [{
+        status: "interrupted",
+        error: "Previous session ended",
+        completedAt: "2026-07-18T11:00:00.000Z",
+      }],
+    });
+    expect(store.countActiveConsultations()).toBe(0);
+    const moved = store.getConsultation(consultation.id);
+    expect(moved).not.toBeNull();
+    store.updateConsultation({
+      ...moved!,
+      worktreePath: "/moved/repo",
+    });
+    expect(store.getConsultation(consultation.id)?.worktreePath).toBe("/moved/repo");
+    store.close();
+  });
+
   test("migrates legacy task content and resets incompatible derived records", async () => {
     const directory = await mkdtemp(join(tmpdir(), "backlogsmith-store-"));
     const databasePath = join(directory, "legacy.sqlite");
@@ -323,6 +383,15 @@ describe("AppStore", () => {
       expect(store.listPlans(worktreeId)).toEqual([]);
       expect(store.listDispatches(worktreeId)).toEqual([]);
       store.close();
+
+      const migratedDatabase = new Database(databasePath);
+      const latestMigration = migratedDatabase
+        .query<{ version: number }, []>(
+          "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1",
+        )
+        .get();
+      expect(latestMigration?.version).toBe(9);
+      migratedDatabase.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

@@ -3,7 +3,8 @@ import { JsonLineDecoder } from "../../src/bun/json-line-decoder";
 const decoder = new JsonLineDecoder();
 let initialized = false;
 const accountType = process.argv.includes("--api-key") ? "apiKey" : "chatgpt";
-let threadMode: "planning" | "review" | "workspace" = "planning";
+let threadMode: "consultation" | "planning" | "review" | "workspace" = "planning";
+let currentThreadId = "thread-planning";
 const slowWorkspace = process.argv.includes("--slow-workspace");
 const slowReview = process.argv.includes("--slow-review");
 let pendingWorkspaceTurn = false;
@@ -102,18 +103,30 @@ function handle(value: unknown): void {
       params.sandbox === "workspace-write" &&
       params.developerInstructions?.includes("leave the validated changes uncommitted") === true &&
       params.developerInstructions.includes("never commit, push, or merge");
+    const isConsultation =
+      params.ephemeral === false &&
+      params.sandbox === "read-only" &&
+      params.developerInstructions?.includes("strictly read-only consultation") === true &&
+      params.developerInstructions.includes("never modify files or create commits");
     if (
       params.approvalPolicy !== "never" ||
       params.model !== "gpt-5.3-codex-spark" ||
-      (!isPlanning && !isReview && !isWorkspace)
+      (!isPlanning && !isReview && !isWorkspace && !isConsultation)
     ) {
       send({ id: message.id, error: { code: -32000, message: "Unsafe thread" } });
       return;
     }
-    threadMode = isWorkspace ? "workspace" : isReview ? "review" : "planning";
+    threadMode = isWorkspace
+      ? "workspace"
+      : isReview
+        ? "review"
+        : isConsultation
+          ? "consultation"
+          : "planning";
+    currentThreadId = `thread-${threadMode}`;
     send({
       id: message.id,
-      result: { thread: { id: `thread-${threadMode}` }, model: params.model },
+      result: { thread: { id: currentThreadId }, model: params.model },
     });
     return;
   }
@@ -126,18 +139,27 @@ function handle(value: unknown): void {
       sandbox?: string;
       threadId?: string;
     };
+    const isWorkspaceResume =
+      params.threadId === "thread-workspace" &&
+      params.sandbox === "workspace-write" &&
+      params.developerInstructions?.includes("existing approved package") === true;
+    const isConsultationResume =
+      (params.threadId === "thread-consultation" ||
+        params.threadId === "thread-workspace") &&
+      params.sandbox === "read-only" &&
+      params.developerInstructions?.includes("repository consultation") === true;
     if (
-      params.threadId !== "thread-workspace" ||
+      !params.threadId ||
       params.model !== "gpt-5.3-codex-spark" ||
       params.cwd !== "/repo" ||
       params.approvalPolicy !== "never" ||
-      params.sandbox !== "workspace-write" ||
-      params.developerInstructions?.includes("existing approved package") !== true
+      (!isWorkspaceResume && !isConsultationResume)
     ) {
       send({ id: message.id, error: { code: -32000, message: "Unsafe resume" } });
       return;
     }
-    threadMode = "workspace";
+    threadMode = isWorkspaceResume ? "workspace" : "consultation";
+    currentThreadId = params.threadId;
     send({
       id: message.id,
       result: {
@@ -173,6 +195,15 @@ function handle(value: unknown): void {
         ? JSON.stringify({ title: "Structured result" })
         : threadMode === "review"
           ? JSON.stringify({ summary: "Independent review result" })
+          : threadMode === "consultation"
+            ? JSON.stringify({
+                answer: "The repository supports a separate consultation flow.",
+                evidence: [],
+                options: [],
+                recommendation: "Keep consultation read-only.",
+                openQuestions: [],
+                proposedTasks: [],
+              })
           : "Implemented the approved plan items and ran tests.",
       phase: "final_answer",
       memoryCitation: null,
@@ -193,7 +224,7 @@ function handle(value: unknown): void {
       method: "item/completed",
       params: {
         item,
-        threadId: `thread-${threadMode}`,
+        threadId: currentThreadId,
         turnId,
         completedAtMs: 1,
       },
@@ -201,7 +232,7 @@ function handle(value: unknown): void {
     send({
       method: "turn/completed",
       params: {
-        threadId: `thread-${threadMode}`,
+        threadId: currentThreadId,
         turn: {
           id: turnId,
           status: "completed",

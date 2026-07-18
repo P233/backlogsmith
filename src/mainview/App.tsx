@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ApplicationSnapshot,
+  ConsultationRecord,
   DispatchRecord,
   TaskItem,
   ValidationCheck,
@@ -8,6 +9,7 @@ import type {
   WorkPackage,
 } from "../shared/rpc";
 import { desktopApi } from "./desktop";
+import { ConsultationPanel } from "./ConsultationPanel";
 import { DispatchReviewView } from "./DispatchReviewView";
 import { HistorySidebar } from "./HistorySidebar";
 import { PackageInspector } from "./PackageInspector";
@@ -27,6 +29,11 @@ const statusLabels = {
 type WorkspacePanelState =
   | { kind: "history" }
   | { kind: "package"; logicalId: string; repositoryId: string }
+  | {
+      kind: "consultation";
+      consultationId: string | null;
+      dispatchId: string | null;
+    }
   | null;
 
 function CheckCard({ check }: { check: ValidationCheck }) {
@@ -54,6 +61,7 @@ function App() {
   const [workspacePanel, setWorkspacePanel] = useState<WorkspacePanelState>(null);
   const [selectedReviewDispatchId, setSelectedReviewDispatchId] = useState<string | null>(null);
   const historyToggleRef = useRef<HTMLButtonElement>(null);
+  const exploreToggleRef = useRef<HTMLButtonElement>(null);
   const initialRequestStartedRef = useRef(false);
   const panelReturnFocusRef = useRef<HTMLElement | null>(null);
   const projectNavigationInFlightRef = useRef(false);
@@ -209,6 +217,49 @@ function App() {
   );
   const historyOpen = workspacePanel?.kind === "history";
   const activeReviewCount = application?.activeReviewCount ?? 0;
+  const activeConsultationCount = application?.activeConsultationCount ?? 0;
+  const projectConsultations = useMemo(
+    () => workspace?.consultations.filter(
+      (consultation) =>
+        consultation.scope.kind === "project" &&
+        consultation.worktreeId === workspace.project.worktreeId,
+    ) ?? [],
+    [workspace],
+  );
+  const consultationConversations = useMemo(() => {
+    if (workspacePanel?.kind !== "consultation") {
+      return [];
+    }
+    return workspacePanel.dispatchId
+      ? workspace?.consultations.filter(
+          (consultation) =>
+            consultation.scope.kind === "package" &&
+            consultation.scope.dispatchId === workspacePanel.dispatchId,
+        ) ?? []
+      : projectConsultations;
+  }, [projectConsultations, workspace?.consultations, workspacePanel]);
+  const selectedConsultation = useMemo(
+    () => workspacePanel?.kind === "consultation" && workspacePanel.consultationId
+      ? consultationConversations.find(
+          (consultation) => consultation.id === workspacePanel.consultationId,
+        ) ?? null
+      : null,
+    [consultationConversations, workspacePanel],
+  );
+  const consultationPackageDispatch = workspacePanel?.kind === "consultation" &&
+      workspacePanel.dispatchId
+    ? visibleDispatches.find((dispatch) => dispatch.id === workspacePanel.dispatchId) ?? null
+    : null;
+  const consultationWorktree = selectedConsultation
+    ? workspace?.worktrees.find(
+        (worktree) => worktree.id === selectedConsultation.worktreeId,
+      ) ?? null
+    : workspace?.project ?? null;
+  const consultationStale = selectedConsultation !== null && (
+    consultationWorktree === null ||
+    consultationWorktree.head !== selectedConsultation.repositoryHead ||
+    consultationWorktree.dirty !== selectedConsultation.repositoryDirty
+  );
   const isBusy = busyAction !== null;
   const projectNavigationBusy = busyAction === "load" || busyAction === "select-worktree";
   const sidebarInteractionLocked = isBusy && !projectNavigationBusy;
@@ -227,6 +278,16 @@ function App() {
       setWorkspacePanel(null);
     }
   }, [inspectedPackageRow, workspacePanel]);
+
+  useEffect(() => {
+    if (
+      workspacePanel?.kind === "consultation" &&
+      workspacePanel.dispatchId &&
+      !consultationPackageDispatch
+    ) {
+      setWorkspacePanel(null);
+    }
+  }, [consultationPackageDispatch, workspacePanel]);
 
   const createTask = useCallback(async (content: string): Promise<boolean> => {
     if (!selectedRepositoryId) {
@@ -380,6 +441,93 @@ function App() {
           }
     );
   }, [selectedRepositoryId]);
+
+  const openExplore = useCallback(() => {
+    if (!workspace) {
+      return;
+    }
+    panelReturnFocusRef.current = exploreToggleRef.current;
+    if (
+      workspacePanel?.kind === "consultation" &&
+      workspacePanel.dispatchId === null
+    ) {
+      closeWorkspacePanel();
+      return;
+    }
+    setWorkspacePanel({
+      kind: "consultation",
+      consultationId: projectConsultations[0]?.id ?? null,
+      dispatchId: null,
+    });
+  }, [closeWorkspacePanel, projectConsultations, workspace, workspacePanel]);
+
+  const discussDispatch = useCallback((dispatch: DispatchRecord) => {
+    panelReturnFocusRef.current = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+    const existing = workspace?.consultations.find(
+      (consultation) =>
+        consultation.scope.kind === "package" &&
+        consultation.scope.dispatchId === dispatch.id,
+    );
+    setWorkspacePanel({
+      kind: "consultation",
+      consultationId: existing?.id ?? null,
+      dispatchId: dispatch.id,
+    });
+  }, [workspace?.consultations]);
+
+  const submitConsultation = useCallback(async (question: string): Promise<boolean> => {
+    if (workspacePanel?.kind !== "consultation") {
+      return false;
+    }
+    setError(null);
+    setBusyAction(`consultation:${selectedConsultation?.id ?? workspacePanel.dispatchId ?? "new"}`);
+    try {
+      const snapshot = selectedConsultation
+        ? await desktopApi.continueConsultation(selectedConsultation.id, question)
+        : await desktopApi.startConsultation(
+            question,
+            workspacePanel.dispatchId ?? undefined,
+          );
+      setApplication(snapshot);
+      const conversations = snapshot.workspace?.consultations.filter(
+        (consultation) => workspacePanel.dispatchId
+          ? consultation.scope.kind === "package" &&
+            consultation.scope.dispatchId === workspacePanel.dispatchId
+          : consultation.scope.kind === "project" &&
+            consultation.worktreeId === snapshot.workspace?.project.worktreeId
+      ) ?? [];
+      setWorkspacePanel((current) =>
+        current?.kind === "consultation"
+          ? {
+              ...current,
+              consultationId: conversations[0]?.id ?? current.consultationId,
+            }
+          : current
+      );
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      return false;
+    } finally {
+      setBusyAction(null);
+    }
+  }, [selectedConsultation, workspacePanel]);
+
+  const cancelConsultation = useCallback(async (
+    consultation: ConsultationRecord,
+  ): Promise<void> => {
+    setError(null);
+    setBusyAction(`cancel-consultation:${consultation.id}`);
+    try {
+      setApplication(await desktopApi.cancelConsultation(consultation.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyAction(null);
+    }
+  }, []);
 
   const closeReview = useCallback(() => {
     setSelectedReviewDispatchId(null);
@@ -550,6 +698,33 @@ function App() {
             {activeReviewCount > 0 ? (
               <span data-status="running">{activeReviewCount} reviewing</span>
             ) : null}
+            {activeConsultationCount > 0 ? (
+              <span data-status="running">{activeConsultationCount} exploring</span>
+            ) : null}
+            <button
+              ref={exploreToggleRef}
+              className="bs-history-toggle bs-consultation-toggle"
+              data-active={
+                workspacePanel?.kind === "consultation" &&
+                workspacePanel.dispatchId === null
+              }
+              type="button"
+              aria-label="Explore current repository"
+              aria-controls="consultation-panel"
+              aria-expanded={
+                workspacePanel?.kind === "consultation" &&
+                workspacePanel.dispatchId === null
+              }
+              title="Explore current repository"
+              disabled={!workspace || projectNavigationBusy}
+              onClick={openExplore}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="6" />
+                <path d="m16 16 4 4" />
+              </svg>
+              <span>{projectConsultations.length}</span>
+            </button>
             <button
               ref={historyToggleRef}
               className="bs-history-toggle"
@@ -597,6 +772,7 @@ function App() {
                         isBusy ||
                         activeDispatches.length > 0 ||
                         activeReviewCount > 0 ||
+                        activeConsultationCount > 0 ||
                         validation?.appServer.status === "idle"
                       }
                       onClick={() => void stopAppServer()}
@@ -624,6 +800,7 @@ function App() {
                 key={selectedReviewDispatch.id}
                 onAccept={acceptDispatchReview}
                 onBack={closeReview}
+                onDiscuss={discussDispatch}
                 onMerge={mergeDispatch}
                 onOpenThread={openCodexTask}
                 onRequestChanges={requestDispatchChanges}
@@ -694,6 +871,32 @@ function App() {
               onReview={showReview}
               onToggleTask={(task) => void toggleTask(task)}
               tasks={workspace?.tasks ?? []}
+            />
+          ) : workspacePanel?.kind === "consultation" ? (
+            <ConsultationPanel
+              busy={isBusy}
+              consultation={selectedConsultation}
+              conversations={consultationConversations}
+              packageTitle={consultationPackageDispatch?.packageTitle ?? null}
+              stale={consultationStale}
+              onAddTask={createTask}
+              onCancel={cancelConsultation}
+              onClose={closeWorkspacePanel}
+              onNew={() => {
+                setWorkspacePanel((current) =>
+                  current?.kind === "consultation"
+                    ? { ...current, consultationId: null }
+                    : current
+                );
+              }}
+              onSelect={(consultationId) => {
+                setWorkspacePanel((current) =>
+                  current?.kind === "consultation"
+                    ? { ...current, consultationId }
+                    : current
+                );
+              }}
+              onSubmit={submitConsultation}
             />
           ) : workspacePanel?.kind === "package" &&
             inspectedPackageRow &&

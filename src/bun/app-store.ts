@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import type {
+  ConsultationRecord,
   DispatchRecord,
   PlanRecord,
   ProjectRecord,
@@ -11,6 +12,7 @@ import type {
   WorktreeState,
 } from "../shared/rpc";
 import {
+  parseStoredConsultation,
   parseStoredDispatch,
   parseStoredPlan,
   parseStoredRepositoryContext,
@@ -69,6 +71,13 @@ interface DispatchRow {
   worktree_id: string | null;
   project_path: string;
   dispatch_json: string;
+}
+
+interface ConsultationRow {
+  repository_id: string;
+  worktree_id: string;
+  project_path: string;
+  consultation_json: string;
 }
 
 interface ColumnRow {
@@ -134,6 +143,16 @@ function mapDispatch(row: DispatchRow): DispatchRecord | null {
   const dispatch = parseStoredDispatch(row.dispatch_json);
   return {
     ...dispatch,
+    repositoryId: row.repository_id,
+    worktreeId: row.worktree_id,
+    worktreePath: row.project_path,
+  };
+}
+
+function mapConsultation(row: ConsultationRow): ConsultationRecord {
+  const consultation = parseStoredConsultation(row.consultation_json);
+  return {
+    ...consultation,
     repositoryId: row.repository_id,
     worktreeId: row.worktree_id,
     worktreePath: row.project_path,
@@ -455,6 +474,130 @@ export class AppStore {
         dispatchJson: JSON.stringify(dispatch),
       });
     return result.changes === 1;
+  }
+
+  recordConsultation(consultation: ConsultationRecord): void {
+    this.database
+      .query(
+        `INSERT INTO consultations (
+          id, repository_id, worktree_id, project_path, scope, dispatch_id, status,
+          created_at, updated_at, consultation_json
+        ) VALUES (
+          $id, $repositoryId, $worktreeId, $worktreePath, $scope, $dispatchId, $status,
+          $createdAt, $updatedAt, $consultationJson
+        )`,
+      )
+      .run({
+        id: consultation.id,
+        repositoryId: consultation.repositoryId,
+        worktreeId: consultation.worktreeId,
+        worktreePath: consultation.worktreePath,
+        scope: consultation.scope.kind,
+        dispatchId: consultation.scope.kind === "package"
+          ? consultation.scope.dispatchId
+          : null,
+        status: consultation.status,
+        createdAt: consultation.createdAt,
+        updatedAt: consultation.updatedAt,
+        consultationJson: JSON.stringify(consultation),
+      });
+  }
+
+  updateConsultation(consultation: ConsultationRecord): boolean {
+    const result = this.database
+      .query(
+        `UPDATE consultations
+         SET project_path = $worktreePath, status = $status, updated_at = $updatedAt,
+             consultation_json = $consultationJson
+         WHERE id = $id`,
+      )
+      .run({
+        id: consultation.id,
+        worktreePath: consultation.worktreePath,
+        status: consultation.status,
+        updatedAt: consultation.updatedAt,
+        consultationJson: JSON.stringify(consultation),
+      });
+    return result.changes === 1;
+  }
+
+  getConsultation(id: string): ConsultationRecord | null {
+    const row = this.database
+      .query<ConsultationRow, [string]>(
+        `SELECT repository_id, worktree_id, project_path, consultation_json
+         FROM consultations
+         WHERE id = ?`,
+      )
+      .get(id);
+    return row ? mapConsultation(row) : null;
+  }
+
+  getPackageConsultation(dispatchId: string): ConsultationRecord | null {
+    const row = this.database
+      .query<ConsultationRow, [string]>(
+        `SELECT repository_id, worktree_id, project_path, consultation_json
+         FROM consultations
+         WHERE dispatch_id = ?`,
+      )
+      .get(dispatchId);
+    return row ? mapConsultation(row) : null;
+  }
+
+  countActiveConsultations(): number {
+    const row = this.database
+      .query<{ count: number }, []>(
+        `SELECT COUNT(*) AS count
+         FROM consultations
+         WHERE status IN ('starting', 'running')`,
+      )
+      .get();
+    return row?.count ?? 0;
+  }
+
+  listRepositoryConsultations(repositoryId: string): ConsultationRecord[] {
+    return this.database
+      .query<ConsultationRow, [string]>(
+        `SELECT repository_id, worktree_id, project_path, consultation_json
+         FROM consultations
+         WHERE repository_id = ?
+         ORDER BY updated_at DESC, rowid DESC
+         LIMIT 50`,
+      )
+      .all(repositoryId)
+      .map(mapConsultation);
+  }
+
+  interruptActiveConsultations(updatedAt: string, error: string): number {
+    const active = this.database
+      .query<ConsultationRow, []>(
+        `SELECT repository_id, worktree_id, project_path, consultation_json
+         FROM consultations
+         WHERE status IN ('starting', 'running')`,
+      )
+      .all()
+      .map(mapConsultation);
+    let interrupted = 0;
+    for (const consultation of active) {
+      const turns = consultation.turns.map((turn) =>
+        turn.status === "starting" || turn.status === "running"
+          ? {
+              ...turn,
+              status: "interrupted" as const,
+              error,
+              completedAt: updatedAt,
+            }
+          : turn
+      );
+      interrupted += this.updateConsultation({
+        ...consultation,
+        status: "interrupted",
+        turns,
+        updatedAt,
+      })
+        ? 1
+        : 0;
+    }
+    return interrupted;
   }
 
   listDispatches(worktreeId: string): DispatchRecord[] {
@@ -930,6 +1073,30 @@ export class AppStore {
     this.database.exec(`
       CREATE INDEX IF NOT EXISTS dispatches_repository_created_idx
       ON dispatches (repository_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS consultations (
+        id TEXT PRIMARY KEY,
+        repository_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+        worktree_id TEXT NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
+        project_path TEXT NOT NULL,
+        scope TEXT NOT NULL CHECK (scope IN ('project', 'package')),
+        dispatch_id TEXT,
+        status TEXT NOT NULL CHECK (
+          status IN ('starting', 'running', 'completed', 'failed', 'interrupted')
+        ),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        consultation_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS consultations_repository_updated_idx
+      ON consultations (repository_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS consultations_status_idx
+      ON consultations (status);
+      CREATE UNIQUE INDEX IF NOT EXISTS consultations_package_idx
+      ON consultations (dispatch_id)
+      WHERE dispatch_id IS NOT NULL;
+      INSERT OR IGNORE INTO schema_migrations (version, applied_at)
+      VALUES (9, CURRENT_TIMESTAMP);
     `);
   }
 }

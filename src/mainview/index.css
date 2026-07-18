@@ -625,7 +625,10 @@ button {
 .bs-review__back:focus-visible,
 .bs-review-criterion__details > summary:focus-visible,
 .bs-review__agent-report summary:focus-visible,
-.bs-review-revisions summary:focus-visible {
+.bs-review-revisions summary:focus-visible,
+.bs-consultation details > summary:focus-visible,
+.bs-consultation select:focus-visible,
+.bs-consultation textarea:focus-visible {
   outline: 3px solid var(--bs-focus-ring);
   outline-offset: 2px;
 }
@@ -936,6 +939,331 @@ button {
   min-height: 0;
   overflow: auto;
   padding: 14px;
+}
+
+.bs-consultation {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bs-consultation__toolbar,
+.bs-consultation__toolbar > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.bs-consultation__toolbar {
+  justify-content: space-between;
+}
+
+.bs-consultation__mode,
+.bs-consultation__stale {
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--bs-border-soft);
+  border-radius: 6px;
+  color: var(--bs-muted);
+  background: var(--bs-surface-raised);
+  font-size: 10px;
+  line-height: 20px;
+}
+
+.bs-consultation__mode {
+  color: var(--bs-pass);
+}
+
+.bs-consultation__stale {
+  color: var(--bs-warn);
+}
+
+.bs-consultation__selector {
+  display: grid;
+  gap: 5px;
+  color: var(--bs-muted);
+  font-size: 10px;
+}
+
+.bs-consultation__selector select {
+  min-height: 32px;
+  width: 100%;
+  padding: 0 8px;
+  border: 1px solid var(--bs-border);
+  border-radius: 8px;
+  color: var(--bs-text);
+  background: var(--bs-surface);
+  font: inherit;
+}
+
+.bs-consultation__thread {
+  display: grid;
+  flex: 1 0 auto;
+  align-content: start;
+  gap: 14px;
+}
+
+.bs-empty--consultation {
+  min-height: 180px;
+  border: 1px dashed var(--bs-border);
+  border-radius: 10px;
+}
+
+.bs-consultation-turn {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--bs-border-soft);
+}
+
+.bs-consultation-turn__question,
+.bs-consultation-turn__answer {
+  display: grid;
+  gap: 6px;
+}
+
+.bs-consultation-turn__question > span,
+.bs-consultation-turn__answer > span {
+  color: var(--bs-faint);
+  font-size: 10px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.bs-consultation-turn__question > p {
+  margin: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--bs-border-soft);
+  border-radius: 9px;
+  color: var(--bs-text);
+  background: var(--bs-surface-raised);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.bs-consultation-response {
+  display: grid;
+  gap: 10px;
+}
+
+.bs-consultation-response p {
+  margin: 0;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.bs-consultation-response__answer {
+  color: var(--bs-text);
+  font-size: 12px;
+}
+
+.bs-consultation-response__recommendation {
+  display: grid;
+  gap: 5px;
+  padding: 9px 10px;
+  border-left: 2px solid var(--bs-accent);
+  background: var(--bs-selected);
+}
+
+.bs-consultation-response__recommendation p {
+  color: var(--bs-muted);
+  font-size: 11px;
+}
+
+.bs-consultation details {
+  border: 1px solid var(--bs-border-soft);
+  border-radius: 8px;
+  background: var(--bs-surface);
+}
+
+.bs-consultation details > summary {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 9px;
+  color: var(--bs-muted);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  list-style: none;
+}
+
+.bs-consultation details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.bs-consultation details > summary span {
+  color: var(--bs-faint);
+  font-size: 10px;
+}
+
+.bs-consultation-options {
+  display: grid;
+  gap: 8px;
+  padding: 0 9px 9px;
+}
+
+.bs-consultation-options article {
+  display: grid;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--bs-border-soft);
+}
+
+.bs-consultation-options strong,
+.bs-consultation-tasks strong {
+  color: var(--bs-text);
+  font-size: 11px;
+}
+
+.bs-consultation-options p,
+.bs-consultation-tasks p {
+  color: var(--bs-muted);
+  font-size: 11px;
+}
+
+.bs-consultation-options small {
+  color: var(--bs-faint);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.bs-consultation-evidence,
+.bs-consultation-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0 9px 9px;
+  list-style: none;
+}
+
+.bs-consultation-evidence li {
+  display: grid;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--bs-border-soft);
+}
+
+.bs-consultation-evidence code {
+  overflow-wrap: anywhere;
+  color: var(--bs-text);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.bs-consultation-evidence span,
+.bs-consultation-list li {
+  color: var(--bs-muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.bs-consultation-list {
+  padding-left: 27px;
+  list-style: disc;
+}
+
+.bs-consultation-tasks {
+  display: grid;
+  gap: 7px;
+}
+
+.bs-consultation-tasks article {
+  display: grid;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--bs-border-soft);
+  border-radius: 8px;
+  background: var(--bs-surface-raised);
+}
+
+.bs-consultation-tasks article > div {
+  display: grid;
+  gap: 4px;
+}
+
+.bs-consultation-tasks .bs-button {
+  min-height: 28px;
+  justify-self: start;
+  font-size: 10px;
+}
+
+.bs-consultation-turn__pending {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  color: var(--bs-muted);
+  font-size: 11px;
+}
+
+.bs-consultation-turn__pending span {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bs-running);
+  box-shadow: 0 0 0 4px var(--bs-selected);
+}
+
+.bs-consultation-turn__error {
+  padding: 8px 9px;
+  border: 1px solid var(--bs-danger-border);
+  border-radius: 8px;
+  color: var(--bs-danger-text);
+  background: var(--bs-danger-bg);
+  font-size: 11px;
+}
+
+.bs-consultation-composer {
+  position: sticky;
+  bottom: -14px;
+  display: grid;
+  gap: 7px;
+  margin: auto -14px -14px;
+  padding: 11px 14px 14px;
+  border-top: 1px solid var(--bs-border);
+  background: var(--bs-surface);
+}
+
+.bs-consultation-composer > p {
+  margin: 0;
+  color: var(--bs-warn);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.bs-consultation-composer textarea {
+  width: 100%;
+  min-height: 54px;
+  max-height: 132px;
+  resize: none;
+  padding: 9px 10px;
+  border: 1px solid var(--bs-border);
+  border-radius: 9px;
+  color: var(--bs-text);
+  background: var(--bs-surface-raised);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.bs-consultation-composer > div {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bs-consultation-composer > div > span {
+  color: var(--bs-faint);
+  font-size: 10px;
 }
 
 .bs-history-sidebar__tabs {

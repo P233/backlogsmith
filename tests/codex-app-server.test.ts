@@ -91,6 +91,39 @@ describe("CodexAppServerClient", () => {
     );
   });
 
+  test("starts and resumes a persistent read-only consultation", async () => {
+    client = new CodexAppServerClient(() => [process.execPath, fixture]);
+    const initial = await client.startConsultationTurn(
+      "fake-codex",
+      "/repo",
+      "Explore the current architecture",
+      { type: "object" },
+    );
+    expect(initial).toMatchObject({
+      threadId: "thread-consultation",
+      turnId: "turn-consultation",
+      model: "gpt-5.3-codex-spark",
+    });
+    await expect(initial.completion).resolves.toContain(
+      "separate consultation flow",
+    );
+
+    const followup = await client.startConsultationFollowupTurn(
+      "fake-codex",
+      initial.threadId,
+      "/repo",
+      "Compare the feasible options",
+      { type: "object" },
+    );
+    expect(followup).toMatchObject({
+      threadId: initial.threadId,
+      model: "gpt-5.3-codex-spark",
+    });
+    await expect(followup.completion).resolves.toContain(
+      "Keep consultation read-only",
+    );
+  });
+
   test("interrupts and forgets an acceptance review after its timeout", async () => {
     client = new CodexAppServerClient(
       () => [process.execPath, fixture, "--slow-review"],

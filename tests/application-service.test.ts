@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { AppStore } from "../src/bun/app-store";
 import { ApplicationService } from "../src/bun/application-service";
+import { ConsultationService } from "../src/bun/consultation-service";
 import { DispatchService } from "../src/bun/dispatch-service";
 import { PlanningService } from "../src/bun/planning-service";
 import { ProjectDiscoveryService } from "../src/bun/project-discovery-service";
@@ -11,6 +12,7 @@ const repositoryId = "94bed121-3498-477e-bfa2-6842da2dd459";
 const mainWorktreeId = "ee81d076-8b94-48c1-87a7-ff1b49406799";
 const linkedWorktreeId = "71715187-2435-4185-ad57-9487ad0bfbc0";
 const taskId = "79d4df1f-8e76-43ce-86dd-0ee1526ee935";
+const dispatchId = "48f60b2f-0535-49aa-805d-171e9863be27";
 
 describe("ApplicationService", () => {
   test("owns discovery, selection and authoritative workspace state", async () => {
@@ -152,6 +154,17 @@ describe("ApplicationService", () => {
         throw new Error("not used");
       },
     });
+    const consultations = new ConsultationService(store, {
+      providerId: "test-agent",
+      start: async () => {
+        throw new Error("not used");
+      },
+      followup: async () => {
+        throw new Error("not used");
+      },
+    }, registry, {
+      collectContextFingerprint: async () => "context",
+    });
     const application = new ApplicationService(
       store,
       discovery,
@@ -159,6 +172,7 @@ describe("ApplicationService", () => {
       tasks,
       planning,
       dispatch,
+      consultations,
     );
 
     expect(application.getSnapshot()).toMatchObject({
@@ -167,6 +181,7 @@ describe("ApplicationService", () => {
       selectedWorktreeId: null,
       workspace: null,
       activeReviewCount: 0,
+      activeConsultationCount: 0,
     });
     expect(await application.refreshProjects()).toMatchObject({
       discoveredProjects: [{ path: "/repo", name: "repo" }],
@@ -204,6 +219,16 @@ describe("ApplicationService", () => {
         tasks: [{ id: taskId, repositoryId }],
       },
     });
+    let guardedDispatchId = "";
+    consultations.assertPackageMutationAllowed = (candidate) => {
+      guardedDispatchId = candidate;
+      throw new Error("Package discussion is active");
+    };
+    await expect(application.requestDispatchChanges({
+      dispatchId,
+      content: "Revise the package",
+    })).rejects.toThrow("Package discussion is active");
+    expect(guardedDispatchId).toBe(dispatchId);
     planning.stop();
     store.close();
   });
