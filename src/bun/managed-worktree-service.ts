@@ -27,11 +27,33 @@ interface ManagedWorktree {
   registered: RegisteredProject;
 }
 
+type PersistedManagedWorktree = Pick<
+  DispatchRecord,
+  | "baseWorktreeId"
+  | "branch"
+  | "repositoryHead"
+  | "repositoryId"
+  | "worktreeId"
+  | "worktreePath"
+>;
+
 interface ManagedWorktreeDependencies {
   runGit?: (cwd: string, args: string[]) => Promise<GitResult>;
 }
 
 const REVIEW_HASH_CONCURRENCY = 8;
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
 
 async function mapWithConcurrency<T, R>(
   items: T[],
@@ -143,6 +165,7 @@ export class ManagedWorktreeService {
           refreshedBase.selected.repositoryId,
           path,
           branch,
+          "forget",
         ).catch((cleanupError) => {
           throw new Error(
             `${error instanceof Error ? error.message : String(error)}; cleanup also failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
@@ -160,6 +183,49 @@ export class ManagedWorktreeService {
       managed.registered.selected.repositoryId,
       managed.registered.selected.root,
       managed.branch,
+      "forget",
+    );
+  }
+
+  async cleanupPersisted(dispatch: PersistedManagedWorktree): Promise<void> {
+    const base = this.registry.read(dispatch.baseWorktreeId);
+    if (!base) {
+      throw new Error("The base worktree is no longer registered");
+    }
+    const managed = this.registry.read(dispatch.worktreeId);
+    const alreadyMissing = managed?.project.worktrees.some(
+      (worktree) =>
+        worktree.id === dispatch.worktreeId && worktree.state === "missing",
+    ) ?? false;
+    if (
+      !alreadyMissing &&
+      await this.isGitWorktreeRegistered(base.selected.root, dispatch.worktreePath) &&
+      await pathExists(dispatch.worktreePath)
+    ) {
+      const [head, status] = await Promise.all([
+        this.runGit(dispatch.worktreePath, ["rev-parse", "HEAD"]),
+        this.runGit(dispatch.worktreePath, [
+          "status",
+          "--porcelain",
+          "--untracked-files=all",
+        ]),
+      ]);
+      if (
+        head.stdout.trim() !== dispatch.repositoryHead ||
+        status.stdout.trim().length > 0
+      ) {
+        throw new Error(
+          `Managed worktree contains changes and was retained at ${dispatch.worktreePath}`,
+        );
+      }
+    }
+    await this.removeGitWorktree(
+      base.selected.root,
+      dispatch.repositoryId,
+      dispatch.worktreePath,
+      dispatch.branch,
+      "missing",
+      alreadyMissing,
     );
   }
 
@@ -364,18 +430,59 @@ export class ManagedWorktreeService {
     repositoryId: string,
     worktreePath: string,
     branch: string,
+    registration: "forget" | "missing",
+    alreadyMissing = false,
   ): Promise<void> {
     const errors: string[] = [];
+    if (!alreadyMissing) {
+      try {
+        const registered = await this.isGitWorktreeRegistered(baseRoot, worktreePath);
+        if (registered) {
+          await this.runGit(baseRoot, [
+            "worktree",
+            "remove",
+            "--force",
+            worktreePath,
+          ]);
+        } else if (await pathExists(worktreePath)) {
+          throw new Error(
+            `Managed worktree is no longer registered by Git but its directory remains at ${worktreePath}`,
+          );
+        }
+        if (registration === "forget") {
+          this.registry.forgetByRoot(repositoryId, worktreePath);
+        } else {
+          this.registry.markMissingByRoot(repositoryId, worktreePath);
+        }
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+    }
     try {
-      await this.runGit(baseRoot, ["worktree", "remove", "--force", worktreePath]);
-      this.registry.forgetByRoot(repositoryId, worktreePath);
+      const branches = await this.runGit(baseRoot, ["branch", "--list", branch]);
+      if (branches.stdout.trim()) {
+        await this.runGit(baseRoot, ["branch", "-D", branch]);
+      }
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
-    await this.runGit(baseRoot, ["branch", "-D", branch])
-      .catch((error: unknown) => errors.push(error instanceof Error ? error.message : String(error)));
     if (errors.length > 0) {
       throw new Error(errors.join("; "));
     }
+  }
+
+  private async isGitWorktreeRegistered(
+    baseRoot: string,
+    worktreePath: string,
+  ): Promise<boolean> {
+    const worktrees = await this.runGit(baseRoot, [
+      "worktree",
+      "list",
+      "--porcelain",
+      "-z",
+    ]);
+    return worktrees.stdout
+      .split("\0")
+      .some((field) => field === `worktree ${worktreePath}`);
   }
 }

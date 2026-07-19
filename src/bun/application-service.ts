@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ApplicationSnapshot } from "../shared/rpc";
+import type { ApplicationSnapshot, DispatchRecord } from "../shared/rpc";
 import type { AppStore } from "./app-store";
 import type { ConsultationService } from "./consultation-service";
 import type { DispatchService } from "./dispatch-service";
@@ -113,25 +113,26 @@ export class ApplicationService {
   }
 
   async cancelDispatch(input: unknown): Promise<ApplicationSnapshot> {
-    await this.dispatch.cancel(input);
+    const { dispatch } = await this.requireSelectedDispatch(input);
+    await this.dispatch.cancel({ dispatchId: dispatch.id });
     return this.getSnapshot();
   }
 
   async reviewDispatch(input: unknown): Promise<ApplicationSnapshot> {
-    await this.dispatch.review(input);
+    const { dispatch } = await this.requireSelectedDispatch(input);
+    await this.dispatch.review({ dispatchId: dispatch.id });
     return this.getSnapshot();
   }
 
   async acceptDispatchReview(input: unknown): Promise<ApplicationSnapshot> {
-    await this.dispatch.acceptReview(input);
+    const { dispatch } = await this.requireSelectedDispatch(input);
+    await this.dispatch.acceptReview({ dispatchId: dispatch.id });
     return this.getSnapshot();
   }
 
   async requestDispatchChanges(input: unknown): Promise<ApplicationSnapshot> {
-    const dispatchId = dispatchIdSchema.parse(
-      (input as { dispatchId?: unknown })?.dispatchId,
-    );
-    this.consultations.assertPackageMutationAllowed(dispatchId);
+    const { dispatch } = await this.requireSelectedDispatch(input);
+    this.consultations.assertPackageMutationAllowed(dispatch.id);
     await this.dispatch.requestChanges(input);
     return this.getSnapshot();
   }
@@ -155,20 +156,20 @@ export class ApplicationService {
   }
 
   async mergeDispatch(input: unknown): Promise<ApplicationSnapshot> {
-    const registered = await this.requireSelection();
-    await this.dispatch.merge(input);
+    const { dispatch, registered } = await this.requireSelectedDispatch(input);
+    await this.dispatch.merge({ dispatchId: dispatch.id });
     const refreshed = await this.registry.resolve(registered.selected.worktreeId);
     this.select(refreshed);
-    this.planning.request(refreshed);
+    const refreshedBase = dispatch.baseWorktreeId === refreshed.selected.worktreeId
+      ? refreshed
+      : await this.registry.resolve(dispatch.baseWorktreeId);
+    this.planning.request(refreshedBase);
     return this.getSnapshot();
   }
 
-  getCodexThreadId(input: unknown): string {
-    const dispatchId = dispatchIdSchema.parse(
-      (input as { dispatchId?: unknown })?.dispatchId,
-    );
-    const dispatch = this.store.getDispatch(dispatchId);
-    if (!dispatch?.threadId) {
+  async getCodexThreadId(input: unknown): Promise<string> {
+    const { dispatch } = await this.requireSelectedDispatch(input);
+    if (!dispatch.threadId) {
       throw new Error("This dispatch does not have a Codex task yet");
     }
     return dispatch.threadId;
@@ -199,5 +200,28 @@ export class ApplicationService {
     const registered = await this.registry.resolve(this.selectedWorktreeId);
     this.select(registered);
     return registered;
+  }
+
+  private async requireSelectedDispatch(input: unknown): Promise<{
+    dispatch: DispatchRecord;
+    registered: RegisteredProject;
+  }> {
+    const dispatchId = dispatchIdSchema.parse(
+      (input as { dispatchId?: unknown })?.dispatchId,
+    );
+    const registered = await this.requireSelection();
+    const dispatch = this.store.getDispatch(dispatchId);
+    const repositoryWorktreeIds = new Set(
+      registered.project.worktrees.map((worktree) => worktree.id),
+    );
+    if (
+      !dispatch ||
+      dispatch.repositoryId !== registered.project.repository.id ||
+      !repositoryWorktreeIds.has(dispatch.baseWorktreeId) ||
+      !repositoryWorktreeIds.has(dispatch.worktreeId)
+    ) {
+      throw new Error("Dispatch was not found in the selected repository");
+    }
+    return { dispatch, registered };
   }
 }

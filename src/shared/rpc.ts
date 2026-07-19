@@ -354,8 +354,22 @@ export function isDispatchRetryable(
   dispatch: Pick<
     DispatchRecord,
     "status" | "mergeStatus" | "mergedAt" | "pendingFeedback" | "review"
+  > & Partial<
+    Pick<DispatchRecord, "revisionNumber" | "threadId" | "turnId">
   >,
 ): boolean {
+  if (dispatch.status === "interrupted" && dispatch.turnId === null) {
+    return false;
+  }
+  if (
+    dispatch.revisionNumber === 1 &&
+    dispatch.turnId === null &&
+    dispatch.status === "failed" &&
+    dispatch.threadId === null &&
+    dispatch.mergeStatus === "blocked"
+  ) {
+    return false;
+  }
   if (
     dispatch.status === "failed" ||
     dispatch.status === "blocked" ||

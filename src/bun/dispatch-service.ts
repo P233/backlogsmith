@@ -68,9 +68,21 @@ export interface DispatchCompletion {
 export interface DispatchExecutor {
   readonly providerId: string;
   beginShutdown(): void;
+  prepare?(): Promise<void>;
   start(input: DispatchExecutorInput): Promise<DispatchExecution>;
   revise?(input: DispatchRevisionExecutorInput): Promise<DispatchExecution>;
   cancel?(threadId: string, turnId: string): Promise<void>;
+}
+
+export class DispatchStartUncertainError extends Error {
+  constructor(
+    readonly threadId: string,
+    message: string,
+    cause?: unknown,
+  ) {
+    super(message, { cause });
+    this.name = "DispatchStartUncertainError";
+  }
 }
 
 export interface ReviewCriterionResult {
@@ -116,6 +128,7 @@ export interface DispatchWorktreeManager {
     base: RegisteredProject,
     managed: { branch: string; registered: RegisteredProject },
   ): Promise<void>;
+  cleanupPersisted(dispatch: DispatchRecord): Promise<void>;
   evaluate(dispatch: DispatchRecord): Promise<{ detail: string; status: MergeStatus }>;
   finalize(
     dispatch: DispatchRecord,
@@ -144,6 +157,25 @@ function contextMatches(stored: unknown, current: RepositoryContextSnapshot): bo
   return JSON.stringify(stored) === JSON.stringify(current);
 }
 
+function requiresPersistedStartCleanup(dispatch: DispatchRecord): boolean {
+  const initialStartWithoutTurn =
+    dispatch.revisionNumber === 1 &&
+    dispatch.turnId === null;
+  return (
+    initialStartWithoutTurn &&
+    (
+      (
+        (dispatch.status === "starting" || dispatch.status === "interrupted")
+      ) ||
+      (
+        dispatch.threadId === null &&
+        dispatch.status === "failed" &&
+        dispatch.mergeStatus === "blocked"
+      )
+    )
+  );
+}
+
 function uniqueFeedback(...groups: DispatchFeedback[][]): DispatchFeedback[] {
   return [...new Map(
     groups.flat().map((feedback) => [feedback.id, feedback]),
@@ -170,7 +202,7 @@ export class DispatchService {
   private readonly activeStarts = new Map<string, Promise<WorkspaceSnapshot>>();
   private readonly activeObservers = new Set<Promise<void>>();
   private readonly activeMutations = new Set<Promise<void>>();
-  private readonly activeMerges = new Map<string, Promise<void>>();
+  private readonly activeMergesByBase = new Map<string, Promise<void>>();
   private readonly activeReviewAcceptances = new Map<string, Promise<void>>();
   private readonly activeReviews = new Map<string, Promise<void>>();
   private readonly activeReviewStarts = new Map<string, Promise<void>>();
@@ -225,10 +257,18 @@ export class DispatchService {
     );
   }
 
+  async recoverRetainedStarts(): Promise<void> {
+    await this.cleanupRetainedStarts(
+      this.store.listStartupCleanupDispatches(),
+      new Set(),
+    );
+  }
+
   async prepareForShutdown(stopExecutor: () => Promise<void>): Promise<void> {
     this.shuttingDown = true;
     this.executor.beginShutdown();
     this.reviewer.beginShutdown();
+    const currentSessionDispatchIds = new Set(this.activeDispatches.keys());
     let stopError: unknown;
     try {
       await stopExecutor();
@@ -246,6 +286,12 @@ export class DispatchService {
         ...this.activeReviewStarts.values(),
         ...this.activeReviews.values(),
       ]);
+      if (!stopError) {
+        await this.cleanupRetainedStarts(
+          this.store.listStartupCleanupDispatches(),
+          currentSessionDispatchIds,
+        );
+      }
       this.store.interruptRunningReviews(
         this.now().toISOString(),
         "BacklogSmith closed before the independent review completed",
@@ -325,17 +371,22 @@ export class DispatchService {
       throw new Error("BacklogSmith is shutting down");
     }
     const { dispatchId } = dispatchMutationSchema.parse(input);
-    if (this.activeMerges.has(dispatchId)) {
-      throw new Error("The selected dispatch is already being merged");
+    const dispatch = this.store.getDispatch(dispatchId);
+    if (!dispatch) {
+      throw new Error("The selected dispatch no longer exists");
     }
-    const operation = this.executeMerge(dispatchId);
-    this.activeMerges.set(dispatchId, operation);
+    const mergeKey = dispatch.baseWorktreeId;
+    if (this.activeMergesByBase.has(mergeKey)) {
+      throw new Error("Another package is already being merged into this base worktree");
+    }
+    const operation = Promise.resolve().then(() => this.executeMerge(dispatchId));
+    this.activeMergesByBase.set(mergeKey, operation);
     this.activeMutations.add(operation);
     try {
       await operation;
     } finally {
       this.activeMutations.delete(operation);
-      this.activeMerges.delete(dispatchId);
+      this.activeMergesByBase.delete(mergeKey);
     }
   }
 
@@ -585,6 +636,10 @@ export class DispatchService {
     if (this.shuttingDown) {
       throw new Error("BacklogSmith is shutting down");
     }
+    await this.executor.prepare?.();
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
 
     const dispatchId = this.createId();
     const managed = await this.worktrees.create(
@@ -648,7 +703,20 @@ export class DispatchService {
       createdAt: timestamp,
       updatedAt: timestamp,
     };
-    this.store.recordDispatch(starting);
+    try {
+      this.store.recordDispatch(starting);
+    } catch (error) {
+      const cleanupError = await this.worktrees
+        .discard(registered, managed)
+        .then(() => null)
+        .catch((cause: unknown) => errorMessage(cause));
+      throw new Error(
+        cleanupError
+          ? `${errorMessage(error)}; managed worktree cleanup also failed: ${cleanupError}`
+          : errorMessage(error),
+        { cause: error },
+      );
+    }
     this.activeDispatches.set(starting.id, starting);
 
     let execution: DispatchExecution;
@@ -659,7 +727,33 @@ export class DispatchService {
         workPackage,
       });
     } catch (error) {
+      if (error instanceof DispatchStartUncertainError) {
+        const uncertain = {
+          ...transition(
+            starting,
+            "starting",
+            this.now().toISOString(),
+            "backlogsmith",
+            "Codex may have started the managed-worktree turn, but its identity could not be confirmed",
+          ),
+          threadId: error.threadId,
+          error: errorMessage(error).slice(0, 4_000),
+          mergeDetail:
+            "Codex start confirmation was lost; close BacklogSmith before retrying this package",
+        };
+        this.store.updateDispatch(uncertain);
+        this.activeDispatches.set(uncertain.id, uncertain);
+        this.publish();
+        return createWorkspaceSnapshot(this.store, managed.registered.project, project);
+      }
       const interrupted = this.shuttingDown;
+      const cleanupError = await this.worktrees
+        .cleanupPersisted(starting)
+        .then(() => null)
+        .catch((cause: unknown) => errorMessage(cause));
+      const failureMessage = cleanupError
+        ? `${errorMessage(error)}; managed worktree cleanup also failed: ${cleanupError}`
+        : errorMessage(error);
       const failed = {
         ...transition(
           starting,
@@ -670,12 +764,18 @@ export class DispatchService {
             ? "BacklogSmith closed while the coding-agent turn was starting"
             : "The coding agent rejected the dispatch before the turn started",
         ),
-        error: errorMessage(error).slice(0, 4_000),
+        error: failureMessage.slice(0, 4_000),
+        mergeStatus: cleanupError ? "blocked" as const : starting.mergeStatus,
+        mergeDetail: cleanupError
+          ? "The coding agent failed to start; managed worktree cleanup will be retried on the next launch"
+          : "The coding agent failed to start; its unused managed worktree was removed",
       };
       this.store.updateDispatch(failed);
       this.activeDispatches.delete(starting.id);
       this.publish();
-      throw error;
+      throw cleanupError
+        ? new Error(failureMessage, { cause: error })
+        : error;
     }
     const running: DispatchRecord = {
       ...transition(
@@ -820,6 +920,78 @@ export class DispatchService {
     }
   }
 
+  private async cleanupRetainedStarts(
+    dispatches: Iterable<DispatchRecord>,
+    stoppedUnconfirmedDispatchIds: ReadonlySet<string>,
+  ): Promise<void> {
+    for (const candidate of dispatches) {
+      const dispatch = this.store.getDispatch(candidate.id);
+      if (!dispatch) {
+        continue;
+      }
+      const timestamp = this.now().toISOString();
+      if (
+        dispatch.status === "interrupted" &&
+        dispatch.turnId === null &&
+        !stoppedUnconfirmedDispatchIds.has(dispatch.id)
+      ) {
+        this.store.updateDispatch({
+          ...dispatch,
+          mergeStatus: "blocked",
+          mergeDetail:
+            "The previous session ended before the coding turn could be reconciled; its managed worktree was retained for inspection",
+          updatedAt: timestamp,
+        });
+        this.publish();
+        continue;
+      }
+      if (!requiresPersistedStartCleanup(dispatch)) {
+        continue;
+      }
+      try {
+        await this.worktrees.cleanupPersisted(dispatch);
+      } catch (error) {
+        const unconfirmed = dispatch.threadId !== null;
+        this.store.updateDispatch({
+          ...dispatch,
+          error:
+            `Managed worktree startup cleanup failed: ${errorMessage(error)}`.slice(0, 4_000),
+          mergeStatus: "blocked",
+          mergeDetail: unconfirmed
+            ? "The unconfirmed coding turn is stopped, but managed worktree cleanup will be retried on the next launch"
+            : "The coding agent did not start, but managed worktree cleanup will be retried on the next launch",
+          updatedAt: timestamp,
+        });
+        this.publish();
+        continue;
+      }
+      const cleaned = dispatch.status === "failed"
+        ? {
+            ...dispatch,
+            mergeStatus: "unavailable" as const,
+            mergeDetail:
+              "Startup cleanup completed and the package can be retried",
+            updatedAt: timestamp,
+          }
+        : {
+            ...transition(
+              dispatch,
+              "failed",
+              timestamp,
+              "recovery",
+              "Stopped the unconfirmed coding turn and removed its unchanged managed worktree",
+            ),
+            error: "Codex start could not be confirmed",
+            mergeStatus: "unavailable" as const,
+            mergeDetail:
+              "The unconfirmed coding turn was stopped and its unchanged managed worktree was removed",
+          };
+      this.store.updateDispatch(cleaned);
+      this.activeDispatches.delete(dispatch.id);
+      this.publish();
+    }
+  }
+
   private async startRevision(dispatchId: string): Promise<void> {
     if (this.activeRevisionStarts.has(dispatchId)) {
       throw new Error("The requested package changes are already starting");
@@ -906,6 +1078,27 @@ export class DispatchService {
         throw new Error("The coding agent continued the package in an unexpected thread");
       }
     } catch (error) {
+      if (error instanceof DispatchStartUncertainError) {
+        const current = this.store.getDispatch(dispatchId) ?? starting;
+        const uncertain = {
+          ...transition(
+            current,
+            "starting",
+            this.now().toISOString(),
+            "backlogsmith",
+            "Codex may have started the package revision, but its identity could not be confirmed",
+          ),
+          threadId: error.threadId,
+          error: errorMessage(error).slice(0, 4_000),
+          mergeStatus: "unavailable" as const,
+          mergeDetail:
+            "Revision start confirmation was lost; close BacklogSmith before retrying this package",
+        };
+        this.store.updateDispatch(uncertain);
+        this.activeDispatches.set(dispatchId, uncertain);
+        this.publish();
+        return;
+      }
       this.activeDispatches.delete(dispatchId);
       const failedAt = this.now().toISOString();
       const current = this.store.getDispatch(dispatchId);

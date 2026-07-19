@@ -86,6 +86,7 @@ const applicationService = new ApplicationService(
   consultationService,
 );
 dispatchService.recoverInterrupted();
+await dispatchService.recoverRetainedStarts();
 consultationService.recoverInterrupted();
 
 const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
@@ -129,8 +130,8 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       cancelConsultation: (params) =>
         applicationService.cancelConsultation(params),
       mergeDispatch: (params) => applicationService.mergeDispatch(params),
-      openCodexTask: (params) => {
-        const threadId = applicationService.getCodexThreadId(params);
+      openCodexTask: async (params) => {
+        const threadId = await applicationService.getCodexThreadId(params);
         return {
           opened: Utils.openExternal(
             `codex://threads/${encodeURIComponent(threadId)}`,
@@ -170,10 +171,13 @@ mainWindow.on("close", () => {
   }
   isClosing = true;
   planningService.stop();
-  void Promise.allSettled([
-    consultationService.prepareForShutdown(() => appServer.stop()),
-    dispatchService.prepareForShutdown(async () => undefined),
-  ]).finally(() => {
+  const consultationShutdown = consultationService.prepareForShutdown(
+    () => appServer.stop(),
+  );
+  const dispatchShutdown = dispatchService.prepareForShutdown(
+    () => consultationShutdown,
+  );
+  void Promise.allSettled([consultationShutdown, dispatchShutdown]).finally(() => {
     store.close();
     Utils.quit();
   });

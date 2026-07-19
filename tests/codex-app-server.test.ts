@@ -1,9 +1,29 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { CodexAppServerClient } from "../src/bun/codex";
+import {
+  CodexAppServerClient,
+  CodexTurnStartUncertainError,
+} from "../src/bun/codex";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-app-server.ts", import.meta.url));
 let client: CodexAppServerClient | null = null;
+
+interface CodexClientInternals {
+  client: unknown;
+  completedTurns: Map<string, unknown>;
+  handleNotification(method: string, params: unknown): void;
+  turnStartsByClientMessageId: Map<string, unknown>;
+  waitForTurn(
+    client: unknown,
+    threadId: string,
+    turnId: string,
+    timeoutMs: number,
+  ): Promise<string>;
+}
+
+function internals(value: CodexAppServerClient): CodexClientInternals {
+  return value as unknown as CodexClientInternals;
+}
 
 afterEach(async () => {
   await client?.stop();
@@ -31,6 +51,48 @@ describe("CodexAppServerClient", () => {
     });
   });
 
+  test("serializes concurrent authentication behind App Server initialization", async () => {
+    client = new CodexAppServerClient(
+      () => [process.execPath, fixture, "--delayed-initialize"],
+    );
+    const connection = client.connect("fake-codex");
+    while (internals(client).client === null) {
+      await Bun.sleep(1);
+    }
+    await expect(
+      Promise.all([
+        connection,
+        client.prepareWorkspaceTurn("fake-codex"),
+      ]),
+    ).resolves.toBeDefined();
+  });
+
+  test("does not let an in-flight connection survive an explicit stop", async () => {
+    client = new CodexAppServerClient(
+      () => [process.execPath, fixture, "--delayed-initialize"],
+    );
+    const connection = client.connect("fake-codex");
+    const stopping = client.stop();
+
+    await Promise.allSettled([connection, stopping]);
+
+    expect(internals(client).client).toBeNull();
+  });
+
+  test("ignores terminal notifications from a stopped App Server session", async () => {
+    client = new CodexAppServerClient((command) => [
+      process.execPath,
+      fixture,
+      ...(command === "first" ? ["--completion-on-terminate"] : []),
+    ]);
+    await client.connect("first");
+
+    await client.connect("second");
+    await Bun.sleep(10);
+
+    expect(internals(client).completedTurns.size).toBe(0);
+  });
+
   test("starts an approved workspace-write turn and exposes its completion", async () => {
     client = new CodexAppServerClient(() => [process.execPath, fixture]);
     const turn = await client.startWorkspaceTurn(
@@ -46,6 +108,58 @@ describe("CodexAppServerClient", () => {
     await expect(turn.completion).resolves.toBe(
       "Implemented the approved plan items and ran tests.",
     );
+    expect(internals(client).completedTurns.size).toBe(0);
+    internals(client).handleNotification("turn/started", {
+      threadId: "thread-workspace",
+      turn: {
+        id: "turn-workspace",
+        status: "completed",
+        items: [{
+          type: "userMessage",
+          clientId: "late-client-message",
+        }],
+      },
+    });
+    expect(internals(client).turnStartsByClientMessageId.size).toBe(0);
+  });
+
+  test("recovers a workspace turn when turn/start response arrives after the request timeout", async () => {
+    client = new CodexAppServerClient(
+      () => [process.execPath, fixture, "--delayed-workspace-start"],
+      { turnStartRequestTimeoutMs: 10 },
+    );
+    const turn = await client.startWorkspaceTurn(
+      "fake-codex",
+      "/repo",
+      "Implement the approved item",
+    );
+    expect(turn).toMatchObject({
+      threadId: "thread-workspace",
+      turnId: "turn-workspace",
+    });
+    await expect(turn.completion).resolves.toBe(
+      "Implemented the approved plan items and ran tests.",
+    );
+  });
+
+  test("reports an unconfirmed timed-out workspace turn as uncertain", async () => {
+    client = new CodexAppServerClient(
+      () => [process.execPath, fixture, "--unconfirmed-workspace-start"],
+      { turnStartRequestTimeoutMs: 10 },
+    );
+    try {
+      await client.startWorkspaceTurn(
+        "fake-codex",
+        "/repo",
+        "Implement the approved item",
+      );
+      throw new Error("Expected startWorkspaceTurn to reject");
+    } catch (error) {
+      expect(error).toBeInstanceOf(CodexTurnStartUncertainError);
+      expect(error).toMatchObject({
+        threadId: "thread-workspace",
+      });
+    }
   });
 
   test("resumes an existing workspace thread for a package revision", async () => {
@@ -138,6 +252,22 @@ describe("CodexAppServerClient", () => {
 
     await expect(turn.completion).rejects.toThrow("Codex turn timed out");
     await Bun.sleep(10);
+  });
+
+  test("does not register a turn waiter after its App Server session stops", async () => {
+    client = new CodexAppServerClient(() => [process.execPath, fixture]);
+    await client.connect("fake-codex");
+    const session = internals(client).client;
+    expect(session).not.toBeNull();
+    await client.stop();
+    await expect(
+      internals(client).waitForTurn(
+        session,
+        "thread-workspace",
+        "turn-workspace",
+        60_000,
+      ),
+    ).rejects.toThrow("stopped before the turn waiter was registered");
   });
 
   test("interrupts an active workspace turn through the App Server protocol", async () => {

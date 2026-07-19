@@ -3,6 +3,7 @@ import { AppStore } from "../src/bun/app-store";
 import { dispatchCriterionDefinitions } from "../src/bun/dispatch-review-criteria";
 import {
   DispatchService,
+  DispatchStartUncertainError,
   type DispatchCompletion,
   type DispatchExecution,
   type DispatchExecutor,
@@ -12,6 +13,7 @@ import {
 } from "../src/bun/dispatch-service";
 import type { RegisteredProject } from "../src/bun/project-registry-service";
 import type { RepositoryContextSnapshot } from "../src/bun/repository-context";
+import { isDispatchRetryable } from "../src/shared/rpc";
 import type {
   DispatchRecord,
   PlanRecord,
@@ -74,6 +76,29 @@ function workPackage(id: string, sourceTaskId: string): WorkPackage {
 
 function succeeded(summary = "Implemented the package."): DispatchCompletion {
   return { outcome: "succeeded", summary, validation: ["Tests passed"], risks: [] };
+}
+
+function acceptedReview(
+  fingerprint = "review-fingerprint",
+): NonNullable<DispatchRecord["review"]> {
+  return {
+    status: "accepted",
+    requestedAt: "2026-07-15T14:45:00.000Z",
+    completedAt: "2026-07-15T14:50:00.000Z",
+    acceptedAt: "2026-07-15T14:55:00.000Z",
+    threadId: "review-thread",
+    model: "review-model",
+    summary: "Approved",
+    recommendation: "approve",
+    criteria: [],
+    changedFiles: [],
+    validation: [],
+    gaps: [],
+    risks: [],
+    worktreeFingerprint: fingerprint,
+    acceptedWorktreeFingerprint: fingerprint,
+    error: null,
+  };
 }
 
 const approvedReviewer: DispatchReviewer = {
@@ -240,11 +265,18 @@ function createService(
   store.recordPlan(sourcePlan, context, "planning-thread");
   const dispatchIds = [firstDispatchId, secondDispatchId];
   let finalizeCalls = 0;
+  let createCalls = 0;
   let mergeCalls = 0;
   let discardCalls = 0;
+  let cleanupCalls = 0;
   let reviewFingerprint = "review-fingerprint";
+  let cleanupImplementation: (dispatch: DispatchRecord) => Promise<void> =
+    async () => undefined;
+  let mergeImplementation: (dispatch: DispatchRecord) => Promise<string> =
+    async () => "merge123";
   const worktrees: DispatchWorktreeManager = {
     create: async (_base, _plan, item) => {
+      createCalls += 1;
       await beforeCreate?.();
       const isFirst = item.id === "recovery";
       const id = isFirst ? managedAId : managedBId;
@@ -286,6 +318,10 @@ function createService(
     discard: async () => {
       discardCalls += 1;
     },
+    cleanupPersisted: async (dispatch) => {
+      cleanupCalls += 1;
+      await cleanupImplementation(dispatch);
+    },
     evaluate: async () => ({ status: "ready", detail: "Ready to merge" }),
     finalize: async (_dispatch, _commitMessage, expectedFingerprint) => {
       expect(expectedFingerprint).toBe(reviewFingerprint);
@@ -293,9 +329,9 @@ function createService(
       return finalizeResult;
     },
     reviewFingerprint: async () => reviewFingerprint,
-    merge: async () => {
+    merge: async (dispatch) => {
       mergeCalls += 1;
-      return "merge123";
+      return await mergeImplementation(dispatch);
     },
   };
   const service = new DispatchService(store, executor, reviewer, worktrees, {
@@ -306,11 +342,23 @@ function createService(
   return {
     service,
     store,
+    getCreateCalls: () => createCalls,
+    getCleanupCalls: () => cleanupCalls,
     getDiscardCalls: () => discardCalls,
     getFinalizeCalls: () => finalizeCalls,
     getMergeCalls: () => mergeCalls,
     setReviewFingerprint: (value: string) => {
       reviewFingerprint = value;
+    },
+    setCleanupImplementation: (
+      implementation: (dispatch: DispatchRecord) => Promise<void>,
+    ) => {
+      cleanupImplementation = implementation;
+    },
+    setMergeImplementation: (
+      implementation: (dispatch: DispatchRecord) => Promise<string>,
+    ) => {
+      mergeImplementation = implementation;
     },
   };
 }
@@ -1439,7 +1487,69 @@ describe("DispatchService", () => {
     store.close();
   });
 
-  test("persists a failed Codex start after creating the worktree", async () => {
+  test("keeps a current-session start retryable when shutdown rejects it", async () => {
+    let rejectStart: (error: Error) => void = () => {};
+    let signalStart: () => void = () => {};
+    const startCalled = new Promise<void>((resolve) => {
+      signalStart = resolve;
+    });
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () =>
+        new Promise<DispatchExecution>((_resolve, reject) => {
+          rejectStart = reject;
+          signalStart();
+        }),
+    };
+    const {
+      service,
+      store,
+      getCleanupCalls,
+    } = createService(executor);
+    const starting = service
+      .start(registered, { planId, packageId: "recovery" })
+      .catch((error: unknown) => error);
+    await startCalled;
+
+    const shutdown = service.prepareForShutdown(async () => {
+      rejectStart(new Error("App Server stopped"));
+    });
+
+    expect(await starting).toBeInstanceOf(Error);
+    await shutdown;
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "failed",
+      mergeStatus: "unavailable",
+      mergeDetail:
+        "The unconfirmed coding turn was stopped and its unchanged managed worktree was removed",
+    });
+    expect(isDispatchRetryable(store.getDispatch(firstDispatchId)!)).toBe(true);
+    expect(getCleanupCalls()).toBe(2);
+    store.close();
+  });
+
+  test("runs provider preflight before creating a managed worktree", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      prepare: async () => {
+        throw new Error("Codex authentication is unavailable");
+      },
+      start: async () => {
+        throw new Error("should not start");
+      },
+    };
+    const { service, store, getCreateCalls } = createService(executor);
+    await expect(
+      service.start(registered, { planId, packageId: "recovery" }),
+    ).rejects.toThrow("authentication is unavailable");
+    expect(getCreateCalls()).toBe(0);
+    expect(store.listRepositoryDispatches(repositoryId)).toEqual([]);
+    store.close();
+  });
+
+  test("removes an unused worktree after a definite Codex start failure", async () => {
     const executor: DispatchExecutor = {
       providerId: "test-agent",
       beginShutdown: () => undefined,
@@ -1447,14 +1557,208 @@ describe("DispatchService", () => {
         throw new Error("Codex authentication is unavailable");
       },
     };
-    const { service, store } = createService(executor);
+    const {
+      service,
+      store,
+      getCleanupCalls,
+      getDiscardCalls,
+    } = createService(executor);
     await expect(
       service.start(registered, { planId, packageId: "recovery" }),
     ).rejects.toThrow("authentication is unavailable");
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "failed",
       error: "Codex authentication is unavailable",
+      mergeDetail: "The coding agent failed to start; its unused managed worktree was removed",
     });
+    expect(getCleanupCalls()).toBe(1);
+    expect(getDiscardCalls()).toBe(0);
+    store.close();
+  });
+
+  test("keeps a failed startup locked until persisted cleanup recovers", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("Codex rejected the turn");
+      },
+    };
+    const {
+      service,
+      store,
+      getCleanupCalls,
+      setCleanupImplementation,
+    } = createService(executor);
+    setCleanupImplementation(async () => {
+      throw new Error("Git worktree is busy");
+    });
+
+    await expect(
+      service.start(registered, { planId, packageId: "recovery" }),
+    ).rejects.toThrow("Git worktree is busy");
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "failed",
+      mergeStatus: "blocked",
+      mergeDetail:
+        "The coding agent failed to start; managed worktree cleanup will be retried on the next launch",
+    });
+    expect(isDispatchRetryable(store.getDispatch(firstDispatchId)!)).toBe(false);
+    expect(getCleanupCalls()).toBe(1);
+
+    setCleanupImplementation(async () => undefined);
+    await service.recoverRetainedStarts();
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "failed",
+      mergeStatus: "unavailable",
+      mergeDetail: "Startup cleanup completed and the package can be retried",
+    });
+    expect(isDispatchRetryable(store.getDispatch(firstDispatchId)!)).toBe(true);
+    expect(getCleanupCalls()).toBe(2);
+    store.close();
+  });
+
+  test("retains and locks a worktree when Codex start confirmation is uncertain", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new DispatchStartUncertainError(
+          "thread-uncertain",
+          "Codex start confirmation was lost",
+        );
+      },
+    };
+    const {
+      service,
+      store,
+      getCleanupCalls,
+      getDiscardCalls,
+    } = createService(executor);
+    await expect(
+      service.start(registered, { planId, packageId: "recovery" }),
+    ).resolves.toBeDefined();
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "starting",
+      threadId: "thread-uncertain",
+      mergeDetail:
+        "Codex start confirmation was lost; close BacklogSmith before retrying this package",
+    });
+    expect(getCleanupCalls()).toBe(0);
+    expect(getDiscardCalls()).toBe(0);
+    await expect(
+      service.start(registered, { planId, packageId: "recovery" }),
+    ).rejects.toThrow("already been dispatched");
+    let releaseStop: () => void = () => {};
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve;
+    });
+    const shutdown = service.prepareForShutdown(() => stopGate);
+    await Bun.sleep(0);
+    expect(getCleanupCalls()).toBe(0);
+    releaseStop();
+    await shutdown;
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "failed",
+      mergeDetail:
+        "The unconfirmed coding turn was stopped and its unchanged managed worktree was removed",
+    });
+    expect(getCleanupCalls()).toBe(1);
+    expect(getDiscardCalls()).toBe(0);
+    store.close();
+  });
+
+  test("does not auto-delete an unconfirmed worktree after an interrupted session", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new DispatchStartUncertainError(
+          "thread-uncertain",
+          "Codex start confirmation was lost",
+        );
+      },
+    };
+    const {
+      service,
+      store,
+      getCleanupCalls,
+      setCleanupImplementation,
+    } = createService(executor);
+    await service.start(registered, { planId, packageId: "recovery" });
+    setCleanupImplementation(async () => {
+      throw new Error("Git worktree is busy");
+    });
+
+    await service.prepareForShutdown(async () => undefined);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "interrupted",
+      mergeDetail:
+        "The unconfirmed coding turn is stopped, but managed worktree cleanup will be retried on the next launch",
+    });
+    expect(isDispatchRetryable(store.getDispatch(firstDispatchId)!)).toBe(false);
+    expect(getCleanupCalls()).toBe(1);
+
+    setCleanupImplementation(async () => undefined);
+    service.recoverInterrupted();
+    await service.recoverRetainedStarts();
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "interrupted",
+      mergeStatus: "blocked",
+      mergeDetail:
+        "The previous session ended before the coding turn could be reconciled; its managed worktree was retained for inspection",
+    });
+    expect(isDispatchRetryable(store.getDispatch(firstDispatchId)!)).toBe(false);
+    expect(getCleanupCalls()).toBe(1);
+    store.close();
+  });
+
+  test("retains an interrupted initial start even before a thread id was persisted", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("should not start");
+      },
+    };
+    const {
+      service,
+      store,
+      getCleanupCalls,
+    } = createService(executor);
+    store.recordDispatch(storedDispatch(
+      plan.packages[0]!,
+      "starting",
+      { id: firstDispatchId },
+    ));
+
+    service.recoverInterrupted();
+    await service.recoverRetainedStarts();
+
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "interrupted",
+      threadId: null,
+      turnId: null,
+      mergeStatus: "blocked",
+      mergeDetail:
+        "The previous session ended before the coding turn could be reconciled; its managed worktree was retained for inspection",
+    });
+    expect(isDispatchRetryable(store.getDispatch(firstDispatchId)!)).toBe(false);
+    expect(getCleanupCalls()).toBe(0);
+    await service.prepareForShutdown(async () => undefined);
+    expect(getCleanupCalls()).toBe(0);
+    expect(store.getDispatch(firstDispatchId)?.mergeDetail).toBe(
+      "The previous session ended before the coding turn could be reconciled; its managed worktree was retained for inspection",
+    );
+    expect(isDispatchRetryable(storedDispatch(
+      plan.packages[1]!,
+      "interrupted",
+      {
+        revisionNumber: 2,
+        threadId: "thread-revision",
+        turnId: null,
+      },
+    ))).toBe(false);
     store.close();
   });
 
@@ -1489,6 +1793,59 @@ describe("DispatchService", () => {
       expect.objectContaining({ id: secondSourceId, status: "inbox" }),
       expect.objectContaining({ id: firstSourceId, status: "done" }),
     ]);
+    store.close();
+  });
+
+  test("serializes different package merges that target the same base worktree", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("not used");
+      },
+    };
+    const {
+      service,
+      store,
+      getMergeCalls,
+      setMergeImplementation,
+    } = createService(executor);
+    const first = storedDispatch(plan.packages[0]!, "completed", {
+      id: firstDispatchId,
+      agentOutcome: "succeeded",
+      review: acceptedReview(),
+      mergeStatus: "ready",
+    });
+    const second = storedDispatch(plan.packages[1]!, "completed", {
+      id: secondDispatchId,
+      agentOutcome: "succeeded",
+      review: acceptedReview(),
+      mergeStatus: "ready",
+    });
+    store.recordDispatch(first);
+    store.recordDispatch(second);
+    let releaseMerge!: () => void;
+    let signalMergeStarted!: () => void;
+    const mergeStarted = new Promise<void>((resolve) => {
+      signalMergeStarted = resolve;
+    });
+    const mergeGate = new Promise<void>((resolve) => {
+      releaseMerge = resolve;
+    });
+    setMergeImplementation(async () => {
+      signalMergeStarted();
+      await mergeGate;
+      return "merge123";
+    });
+
+    const firstMerge = service.merge({ dispatchId: first.id });
+    await mergeStarted;
+    await expect(
+      service.merge({ dispatchId: second.id }),
+    ).rejects.toThrow("already being merged into this base worktree");
+    releaseMerge();
+    await firstMerge;
+    expect(getMergeCalls()).toBe(1);
     store.close();
   });
 

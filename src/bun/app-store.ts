@@ -275,6 +275,16 @@ export class AppStore {
       .run(repositoryId, root).changes > 0;
   }
 
+  markWorktreeMissingByRoot(repositoryId: string, root: string): boolean {
+    return this.database
+      .query(
+        `UPDATE worktrees
+         SET state = 'missing'
+         WHERE repository_id = ? AND root_path = ?`,
+      )
+      .run(repositoryId, root).changes > 0;
+  }
+
   saveProject(project: ProjectRecord): void {
     this.database.exec("BEGIN IMMEDIATE;");
     try {
@@ -671,6 +681,19 @@ export class AppStore {
         `SELECT id, repository_id, worktree_id, project_path, dispatch_json
          FROM dispatches
          WHERE status IN ('starting', 'running', 'cancelling')
+         ORDER BY created_at DESC, rowid DESC`,
+      )
+      .all()
+      .map(mapDispatch)
+      .filter((dispatch): dispatch is DispatchRecord => dispatch !== null);
+  }
+
+  listStartupCleanupDispatches(): DispatchRecord[] {
+    return this.database
+      .query<DispatchRow, []>(
+        `SELECT id, repository_id, worktree_id, project_path, dispatch_json
+         FROM dispatches
+         WHERE status IN ('interrupted', 'failed')
          ORDER BY created_at DESC, rowid DESC`,
       )
       .all()

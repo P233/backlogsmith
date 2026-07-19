@@ -6,7 +6,11 @@ import type {
   WorkPackage,
   WorktreeContext,
 } from "../shared/rpc";
-import { CodexAppServerClient, resolveCodexCli } from "./codex";
+import {
+  CodexAppServerClient,
+  CodexTurnStartUncertainError,
+  resolveCodexCli,
+} from "./codex";
 import type {
   DispatchExecution,
   DispatchCompletion,
@@ -14,6 +18,7 @@ import type {
   DispatchExecutorInput,
   DispatchRevisionExecutorInput,
 } from "./dispatch-service";
+import { DispatchStartUncertainError } from "./dispatch-service";
 
 const dispatchCompletionSchema = z.object({
   outcome: z.enum(["succeeded", "blocked", "failed"]),
@@ -139,7 +144,7 @@ type WorkspaceTurnClient = Pick<
   | "startWorkspaceTurn"
   | "startWorkspaceFollowupTurn"
   | "interruptWorkspaceTurn"
->;
+> & Partial<Pick<CodexAppServerClient, "prepareWorkspaceTurn">>;
 
 export class CodexDispatcher implements DispatchExecutor {
   readonly providerId = "codex";
@@ -154,6 +159,14 @@ export class CodexDispatcher implements DispatchExecutor {
     this.shuttingDown = true;
   }
 
+  async prepare(): Promise<void> {
+    if (this.shuttingDown) {
+      throw new Error("The Codex dispatcher is shutting down");
+    }
+    const codex = await this.resolveCodex();
+    await this.client.prepareWorkspaceTurn?.(codex.command);
+  }
+
   async start(input: DispatchExecutorInput): Promise<DispatchExecution> {
     if (this.shuttingDown) {
       throw new Error("The Codex dispatcher is shutting down");
@@ -162,12 +175,24 @@ export class CodexDispatcher implements DispatchExecutor {
     if (this.shuttingDown) {
       throw new Error("The Codex dispatcher is shutting down");
     }
-    const execution = await this.client.startWorkspaceTurn(
-      codex.command,
-      input.project.root,
-      buildPrompt(input.project, input.plan, input.workPackage),
-      DISPATCH_OUTPUT_SCHEMA,
-    );
+    let execution;
+    try {
+      execution = await this.client.startWorkspaceTurn(
+        codex.command,
+        input.project.root,
+        buildPrompt(input.project, input.plan, input.workPackage),
+        DISPATCH_OUTPUT_SCHEMA,
+      );
+    } catch (error) {
+      if (error instanceof CodexTurnStartUncertainError) {
+        throw new DispatchStartUncertainError(
+          error.threadId,
+          error.message,
+          error,
+        );
+      }
+      throw error;
+    }
     return {
       ...execution,
       completion: execution.completion.then(parseCompletion),
@@ -185,13 +210,25 @@ export class CodexDispatcher implements DispatchExecutor {
     if (this.shuttingDown) {
       throw new Error("The Codex dispatcher is shutting down");
     }
-    const execution = await this.client.startWorkspaceFollowupTurn(
-      codex.command,
-      input.dispatch.threadId,
-      input.dispatch.worktreePath,
-      buildRevisionPrompt(input.dispatch, input.feedback),
-      DISPATCH_OUTPUT_SCHEMA,
-    );
+    let execution;
+    try {
+      execution = await this.client.startWorkspaceFollowupTurn(
+        codex.command,
+        input.dispatch.threadId,
+        input.dispatch.worktreePath,
+        buildRevisionPrompt(input.dispatch, input.feedback),
+        DISPATCH_OUTPUT_SCHEMA,
+      );
+    } catch (error) {
+      if (error instanceof CodexTurnStartUncertainError) {
+        throw new DispatchStartUncertainError(
+          error.threadId,
+          error.message,
+          error,
+        );
+      }
+      throw error;
+    }
     return {
       ...execution,
       completion: execution.completion.then(parseCompletion),

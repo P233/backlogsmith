@@ -64,6 +64,10 @@ export class ProjectRegistryService {
     this.store.deleteWorktreeByRoot(repositoryId, root);
   }
 
+  markMissingByRoot(repositoryId: string, root: string): void {
+    this.store.markWorktreeMissingByRoot(repositoryId, root);
+  }
+
   read(worktreeId: string): RegisteredProject | null {
     const worktree = this.store.getWorktree(worktreeId);
     if (!worktree) {

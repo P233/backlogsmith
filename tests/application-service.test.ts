@@ -7,12 +7,61 @@ import { PlanningService } from "../src/bun/planning-service";
 import { ProjectDiscoveryService } from "../src/bun/project-discovery-service";
 import { ProjectRegistryService } from "../src/bun/project-registry-service";
 import { TaskService } from "../src/bun/task-service";
+import type { DispatchRecord } from "../src/shared/rpc";
 
 const repositoryId = "94bed121-3498-477e-bfa2-6842da2dd459";
 const mainWorktreeId = "ee81d076-8b94-48c1-87a7-ff1b49406799";
 const linkedWorktreeId = "71715187-2435-4185-ad57-9487ad0bfbc0";
 const taskId = "79d4df1f-8e76-43ce-86dd-0ee1526ee935";
 const dispatchId = "48f60b2f-0535-49aa-805d-171e9863be27";
+const foreignDispatchId = "2ac404ae-f2e8-4dbd-83f1-8561e28da09c";
+const mismatchedWorktreeDispatchId = "f1279578-9e25-48fd-a9df-2f7ce8c21019";
+const foreignRepositoryId = "23d50ed5-c0bd-4245-9b6f-e3658d6290db";
+const foreignWorktreeId = "7953b805-cc27-4296-8071-a04eb7729de1";
+
+function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord {
+  return {
+    schemaVersion: 3,
+    id: dispatchId,
+    providerId: "test-agent",
+    repositoryId,
+    baseWorktreeId: mainWorktreeId,
+    worktreeId: linkedWorktreeId,
+    worktreePath: "/repo-feature",
+    branch: "feature",
+    planId: "50aa11d3-416c-40e0-9d20-81f580bf294e",
+    planTitle: "Shared plan",
+    packageId: "shared-task",
+    packageLogicalId: "shared-task",
+    packageTitle: "Shared task",
+    repositoryHead: "def456",
+    items: [],
+    revisionNumber: 1,
+    revisionStartedAt: "2026-07-15T13:30:00.000Z",
+    revisionFeedback: [],
+    pendingFeedback: [],
+    revisions: [],
+    threadId: "thread-selected",
+    turnId: "turn-selected",
+    model: "test-model",
+    status: "failed",
+    agentOutcome: null,
+    finalResponse: null,
+    validation: [],
+    risks: [],
+    reviewRequired: true,
+    review: null,
+    error: "Fixture failure",
+    mergeStatus: "unavailable",
+    mergeDetail: "Fixture failure",
+    mergedAt: null,
+    mergeCommit: null,
+    transitions: [],
+    createdAt: "2026-07-15T13:30:00.000Z",
+    updatedAt: "2026-07-15T13:30:00.000Z",
+    ...overrides,
+  };
+}
 
 describe("ApplicationService", () => {
   test("owns discovery, selection and authoritative workspace state", async () => {
@@ -147,6 +196,7 @@ describe("ApplicationService", () => {
         throw new Error("not used");
       },
       discard: async () => undefined,
+      cleanupPersisted: async () => undefined,
       evaluate: async () => ({ status: "blocked", detail: "not used" }),
       finalize: async () => ({ status: "blocked", detail: "not used" }),
       reviewFingerprint: async () => "not-used",
@@ -219,6 +269,7 @@ describe("ApplicationService", () => {
         tasks: [{ id: taskId, repositoryId }],
       },
     });
+    store.recordDispatch(storedDispatch());
     let guardedDispatchId = "";
     consultations.assertPackageMutationAllowed = (candidate) => {
       guardedDispatchId = candidate;
@@ -229,6 +280,70 @@ describe("ApplicationService", () => {
       content: "Revise the package",
     })).rejects.toThrow("Package discussion is active");
     expect(guardedDispatchId).toBe(dispatchId);
+    await expect(application.getCodexThreadId({ dispatchId })).resolves.toBe(
+      "thread-selected",
+    );
+
+    store.saveProject({
+      repository: {
+        id: foreignRepositoryId,
+        name: "foreign-repo",
+        commonDirectory: "/foreign-repo/.git",
+        originUrl: null,
+        createdAt: "2026-07-15T13:30:00.000Z",
+        updatedAt: "2026-07-15T13:30:00.000Z",
+      },
+      worktrees: [{
+        id: foreignWorktreeId,
+        repositoryId: foreignRepositoryId,
+        root: "/foreign-repo",
+        gitDirectory: "/foreign-repo/.git",
+        branch: "main",
+        head: "fedcba",
+        dirty: false,
+        state: "available",
+        isMain: true,
+        lastSeenAt: "2026-07-15T13:30:00.000Z",
+      }],
+    });
+    store.recordDispatch(storedDispatch({
+      id: foreignDispatchId,
+      repositoryId: foreignRepositoryId,
+      baseWorktreeId: foreignWorktreeId,
+      worktreeId: foreignWorktreeId,
+      worktreePath: "/foreign-repo",
+      threadId: "thread-foreign",
+    }));
+    store.recordDispatch(storedDispatch({
+      id: mismatchedWorktreeDispatchId,
+      baseWorktreeId: foreignWorktreeId,
+      worktreeId: foreignWorktreeId,
+      worktreePath: "/foreign-repo",
+      threadId: "thread-mismatched-worktree",
+    }));
+    for (const candidateDispatchId of [
+      foreignDispatchId,
+      mismatchedWorktreeDispatchId,
+    ]) {
+      const foreignDispatchMutations = [
+        () => application.cancelDispatch({ dispatchId: candidateDispatchId }),
+        () => application.reviewDispatch({ dispatchId: candidateDispatchId }),
+        () => application.acceptDispatchReview({
+          dispatchId: candidateDispatchId,
+        }),
+        () => application.requestDispatchChanges({
+          dispatchId: candidateDispatchId,
+          content: "Cross-repository mutation",
+        }),
+        () => application.mergeDispatch({ dispatchId: candidateDispatchId }),
+        () => application.getCodexThreadId({ dispatchId: candidateDispatchId }),
+      ];
+      for (const mutate of foreignDispatchMutations) {
+        await expect(mutate()).rejects.toThrow(
+          "Dispatch was not found in the selected repository",
+        );
+      }
+    }
     planning.stop();
     store.close();
   });

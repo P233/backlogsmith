@@ -24,7 +24,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 describe("ManagedWorktreeService", () => {
-  test("forgets a removed worktree even when deleting its branch fails", async () => {
+  test("preserves historical ownership only for persisted worktree cleanup", async () => {
     const store = new AppStore(":memory:");
     const repositoryId = "94bed121-3498-477e-bfa2-6842da2dd459";
     const baseWorktreeId = "ee81d076-8b94-48c1-87a7-ff1b49406799";
@@ -105,6 +105,117 @@ describe("ManagedWorktreeService", () => {
 
     await expect(manager.discard(base, managed)).rejects.toThrow("branch deletion failed");
     expect(registry.read(managedWorktreeId)).toBeNull();
+
+    store.saveProject(project);
+    await expect(
+      manager.cleanupPersisted({
+        repositoryId,
+        baseWorktreeId,
+        worktreeId: managedWorktreeId,
+        worktreePath: "/managed/package",
+        branch: "backlogsmith/package",
+        repositoryHead: "abc123",
+      }),
+    ).rejects.toThrow("branch deletion failed");
+    expect(store.getWorktree(managedWorktreeId)?.state).toBe("missing");
+
+    store.saveProject(project);
+    const recoveryCalls: string[] = [];
+    const recoveryManager = new ManagedWorktreeService(registry, "/unused", {
+      runGit: async (_cwd, args) => {
+        recoveryCalls.push(args.join(" "));
+        if (args[0] === "worktree" && args[1] === "remove") {
+          throw new Error("already-removed worktree must not be removed again");
+        }
+        return { stdout: "", stderr: "" };
+      },
+    });
+    await expect(
+      recoveryManager.cleanupPersisted({
+        repositoryId,
+        baseWorktreeId,
+        worktreeId: managedWorktreeId,
+        worktreePath: "/managed/package",
+        branch: "backlogsmith/package",
+        repositoryHead: "abc123",
+      }),
+    ).resolves.toBeUndefined();
+    expect(recoveryCalls).not.toContain(
+      "worktree remove --force /managed/package",
+    );
+    expect(store.getWorktree(managedWorktreeId)?.state).toBe("missing");
+
+    store.saveProject(project);
+    const prunableCalls: string[] = [];
+    const prunableManager = new ManagedWorktreeService(registry, "/unused", {
+      runGit: async (_cwd, args) => {
+        prunableCalls.push(args.join(" "));
+        if (args[0] === "worktree" && args[1] === "list") {
+          return { stdout: "worktree /managed/package\0prunable gitdir file points to non-existent location\0", stderr: "" };
+        }
+        if (args[0] === "worktree" && args[1] === "remove") {
+          return { stdout: "", stderr: "" };
+        }
+        if (args[0] === "branch") {
+          return { stdout: "", stderr: "" };
+        }
+        throw new Error("missing worktree directory must not be inspected");
+      },
+    });
+    await expect(
+      prunableManager.cleanupPersisted({
+        repositoryId,
+        baseWorktreeId,
+        worktreeId: managedWorktreeId,
+        worktreePath: "/managed/package",
+        branch: "backlogsmith/package",
+        repositoryHead: "abc123",
+      }),
+    ).resolves.toBeUndefined();
+    expect(prunableCalls).not.toContain("rev-parse HEAD");
+    expect(prunableCalls).not.toContain(
+      "status --porcelain --untracked-files=all",
+    );
+    expect(store.getWorktree(managedWorktreeId)?.state).toBe("missing");
+
+    const changedPath = await mkdtemp(
+      join(tmpdir(), "backlogsmith-retained-worktree-"),
+    );
+    const changedProject = {
+      ...project,
+      worktrees: project.worktrees.map((worktree) =>
+        worktree.id === managedWorktreeId
+          ? { ...worktree, root: changedPath }
+          : worktree
+      ),
+    };
+    store.saveProject(changedProject);
+    const changedManager = new ManagedWorktreeService(registry, "/unused", {
+      runGit: async (_cwd, args) => {
+        if (args[0] === "worktree" && args[1] === "list") {
+          return { stdout: `worktree ${changedPath}\0`, stderr: "" };
+        }
+        if (args[0] === "rev-parse") {
+          return { stdout: "abc123", stderr: "" };
+        }
+        if (args[0] === "status") {
+          return { stdout: "?? recovered-change.txt", stderr: "" };
+        }
+        throw new Error("changed worktree must not be removed");
+      },
+    });
+    await expect(
+      changedManager.cleanupPersisted({
+        repositoryId,
+        baseWorktreeId,
+        worktreeId: managedWorktreeId,
+        worktreePath: changedPath,
+        branch: "backlogsmith/package",
+        repositoryHead: "abc123",
+      }),
+    ).rejects.toThrow("contains changes and was retained");
+    expect(store.getWorktree(managedWorktreeId)?.state).toBe("available");
+    await rm(changedPath, { recursive: true, force: true });
     store.close();
   });
 

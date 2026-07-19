@@ -161,6 +161,11 @@ describe("AppStore", () => {
       updatedAt: "2026-07-15T15:00:00.000Z",
     };
     store.recordDispatch(dispatch);
+    expect(store.markWorktreeMissingByRoot(repositoryId, dispatch.worktreePath)).toBe(
+      true,
+    );
+    expect(store.getWorktree(worktreeId)?.state).toBe("missing");
+    expect(store.getDispatch(dispatch.id)).toEqual(dispatch);
     expect(store.listDispatches(worktreeId)).toEqual([dispatch]);
     expect(store.getActiveDispatch()).toEqual(dispatch);
     expect(

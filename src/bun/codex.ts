@@ -1,4 +1,7 @@
-import { JsonRpcProcess } from "./json-rpc-process";
+import {
+  JsonRpcProcess,
+  JsonRpcRequestTimeoutError,
+} from "./json-rpc-process";
 
 export interface CodexCliResolution {
   command: string;
@@ -75,6 +78,7 @@ interface TurnWaiter {
 interface CodexAppServerClientOptions {
   planningTurnTimeoutMs?: number;
   reviewTurnTimeoutMs?: number;
+  turnStartRequestTimeoutMs?: number;
   workspaceTurnTimeoutMs?: number;
 }
 
@@ -92,6 +96,32 @@ interface StartTurnOptions {
 interface ThreadListPage {
   data: unknown[];
   nextCursor: string | null;
+}
+
+interface AppServerTurn {
+  error?: { message?: string } | null;
+  id: string;
+  items?: unknown[];
+  status: string;
+}
+
+interface StartedTurnNotification {
+  threadId: string;
+  turn: AppServerTurn;
+}
+
+export class CodexTurnStartUncertainError extends Error {
+  constructor(
+    readonly threadId: string,
+    readonly clientUserMessageId: string,
+    cause: unknown,
+  ) {
+    super(
+      "Codex may have started the workspace turn, but BacklogSmith could not confirm its identity",
+      { cause },
+    );
+    this.name = "CodexTurnStartUncertainError";
+  }
 }
 
 const CHATGPT_MAC_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex";
@@ -186,7 +216,7 @@ function accountSummary(result: AccountReadResult): {
   };
 }
 
-function agentMessagesFromTurn(turn: Record<string, unknown>): string[] {
+function agentMessagesFromTurn(turn: { items?: unknown[] }): string[] {
   if (!Array.isArray(turn.items)) {
     return [];
   }
@@ -197,13 +227,39 @@ function agentMessagesFromTurn(turn: Record<string, unknown>): string[] {
   );
 }
 
+function toAppServerTurn(value: unknown): AppServerTurn | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    typeof value.status !== "string"
+  ) {
+    return null;
+  }
+  return value as unknown as AppServerTurn;
+}
+
+function turnClientUserMessageIds(turn: AppServerTurn): string[] {
+  return (turn.items ?? []).flatMap((item) =>
+    isRecord(item) &&
+      item.type === "userMessage" &&
+      typeof item.clientId === "string"
+      ? [item.clientId]
+      : []
+  );
+}
+
 export class CodexAppServerClient {
   private client: JsonRpcProcess | null = null;
   private clientCommand: string | null = null;
   private connectionPromise: Promise<void> | null = null;
+  private stopPromise: Promise<void> | null = null;
   private readonly abandonedTurns = new Set<string>();
   private readonly completedTurns = new Map<string, TurnCompletion>();
   private readonly turnMessages = new Map<string, string[]>();
+  private readonly turnStartsByClientMessageId = new Map<
+    string,
+    StartedTurnNotification | null
+  >();
   private readonly turnWaiters = new Map<string, TurnWaiter>();
 
   constructor(
@@ -326,6 +382,10 @@ export class CodexAppServerClient {
       sandbox: "workspace-write",
       timeoutMs: this.options.workspaceTurnTimeoutMs ?? WORKSPACE_TURN_TIMEOUT_MS,
     });
+  }
+
+  async prepareWorkspaceTurn(command: string): Promise<void> {
+    await this.requireChatgpt(command, "dispatching tasks");
   }
 
   async startConsultationTurn(
@@ -461,29 +521,58 @@ export class CodexAppServerClient {
   }
 
   async stop(): Promise<void> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+    const connection = this.connectionPromise;
+    const operation = (async () => {
+      await this.stopCurrentClient();
+      await connection?.catch(() => undefined);
+      await this.stopCurrentClient();
+    })();
+    this.stopPromise = operation;
+    try {
+      await operation;
+    } finally {
+      if (this.stopPromise === operation) {
+        this.stopPromise = null;
+      }
+    }
+  }
+
+  private async stopCurrentClient(): Promise<void> {
     const client = this.client;
     this.client = null;
     this.clientCommand = null;
+    this.clearSessionState();
+    await client?.stop();
+    this.clearSessionState();
+  }
+
+  private clearSessionState(): void {
     this.abandonedTurns.clear();
     this.completedTurns.clear();
     this.turnMessages.clear();
+    this.turnStartsByClientMessageId.clear();
     for (const waiter of this.turnWaiters.values()) {
       clearTimeout(waiter.timeout);
       waiter.reject(new Error("Codex App Server stopped before the turn completed"));
     }
     this.turnWaiters.clear();
-    await client?.stop();
   }
 
   private async ensureClient(command: string): Promise<void> {
-    if (this.client && this.clientCommand === command) {
-      return;
+    if (this.stopPromise) {
+      await this.stopPromise;
     }
     if (this.connectionPromise) {
       await this.connectionPromise;
       if (this.client && this.clientCommand === command) {
         return;
       }
+    }
+    if (this.client && this.clientCommand === command) {
+      return;
     }
     this.connectionPromise = this.startClient(command);
     try {
@@ -494,11 +583,15 @@ export class CodexAppServerClient {
   }
 
   private async startClient(command: string): Promise<void> {
-    await this.stop();
+    await this.stopCurrentClient();
     const client = new JsonRpcProcess({
       command: this.appServerCommand(command),
       requestTimeoutMs: 30_000,
-      onNotification: (method, params) => this.handleNotification(method, params),
+      onNotification: (method, params) => {
+        if (this.client === client) {
+          this.handleNotification(method, params);
+        }
+      },
     });
     this.client = client;
     this.clientCommand = command;
@@ -513,7 +606,11 @@ export class CodexAppServerClient {
       });
       client.notify("initialized", {});
     } catch (error) {
-      await this.stop();
+      if (this.client === client) {
+        await this.stopCurrentClient();
+      } else {
+        await client.stop();
+      }
       throw error;
     }
   }
@@ -564,21 +661,62 @@ export class CodexAppServerClient {
     options: StartTurnOptions,
   ): Promise<StartedWorkspaceTurnResult> {
     const client = this.requireClient();
-    const turnResult = await client.request<{
-      turn: {
-        id: string;
-        status: string;
-        items?: unknown[];
-        error?: { message?: string } | null;
-      };
-    }>("turn/start", {
-      threadId,
-      input: [{ type: "text", text: options.prompt, text_elements: [] }],
-      ...(options.outputSchema ? { outputSchema: options.outputSchema } : {}),
-    });
+    const clientUserMessageId = crypto.randomUUID();
+    this.turnStartsByClientMessageId.set(clientUserMessageId, null);
+    let turnResult: { turn: AppServerTurn };
+    try {
+      turnResult = await client.request<{ turn: AppServerTurn }>(
+        "turn/start",
+        {
+          threadId,
+          clientUserMessageId,
+          input: [{ type: "text", text: options.prompt, text_elements: [] }],
+          ...(options.outputSchema ? { outputSchema: options.outputSchema } : {}),
+        },
+        this.options.turnStartRequestTimeoutMs,
+      );
+    } catch (error) {
+      if (!(error instanceof JsonRpcRequestTimeoutError)) {
+        throw error;
+      }
+      let recovered: AppServerTurn | null;
+      try {
+        recovered = await this.recoverTimedOutTurnStart(
+          client,
+          threadId,
+          clientUserMessageId,
+        );
+      } catch (recoveryError) {
+        throw new CodexTurnStartUncertainError(
+          threadId,
+          clientUserMessageId,
+          recoveryError,
+        );
+      }
+      if (!recovered) {
+        throw new CodexTurnStartUncertainError(
+          threadId,
+          clientUserMessageId,
+          error,
+        );
+      }
+      turnResult = { turn: recovered };
+    } finally {
+      this.turnStartsByClientMessageId.delete(clientUserMessageId);
+    }
     const turn = turnResult.turn;
+    const observedCompletion = this.completedTurns.get(turn.id);
+    if (observedCompletion) {
+      this.completedTurns.delete(turn.id);
+    }
     let completion: Promise<string>;
-    if (turn.status === "completed") {
+    if (observedCompletion?.error) {
+      completion = Promise.reject(observedCompletion.error);
+    } else if (observedCompletion?.text) {
+      completion = Promise.resolve(observedCompletion.text);
+    } else if (observedCompletion) {
+      completion = Promise.reject(new Error("Codex turn had no final response"));
+    } else if (turn.status === "completed") {
       const message = agentMessagesFromTurn(turn).at(-1);
       completion = message
         ? Promise.resolve(message)
@@ -588,7 +726,7 @@ export class CodexAppServerClient {
         new Error(turn.error?.message ?? `Codex turn ended with status ${turn.status}`),
       );
     } else {
-      completion = this.waitForTurn(threadId, turn.id, options.timeoutMs);
+      completion = this.waitForTurn(client, threadId, turn.id, options.timeoutMs);
     }
     return {
       threadId,
@@ -600,6 +738,22 @@ export class CodexAppServerClient {
 
   private handleNotification(method: string, params: unknown): void {
     if (!isRecord(params)) {
+      return;
+    }
+    if (method === "turn/started") {
+      const turn = toAppServerTurn(params.turn);
+      if (!turn || typeof params.threadId !== "string") {
+        return;
+      }
+      for (const clientUserMessageId of turnClientUserMessageIds(turn)) {
+        if (!this.turnStartsByClientMessageId.has(clientUserMessageId)) {
+          continue;
+        }
+        this.turnStartsByClientMessageId.set(clientUserMessageId, {
+          threadId: params.threadId,
+          turn,
+        });
+      }
       return;
     }
     if (method === "item/completed") {
@@ -646,11 +800,56 @@ export class CodexAppServerClient {
     });
   }
 
+  private async recoverTimedOutTurnStart(
+    client: JsonRpcProcess,
+    threadId: string,
+    clientUserMessageId: string,
+  ): Promise<AppServerTurn | null> {
+    let successfulRead = false;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const notification = this.turnStartsByClientMessageId.get(clientUserMessageId);
+      if (notification?.threadId === threadId) {
+        return notification.turn;
+      }
+      try {
+        const result = await client.request<{
+          thread?: { turns?: unknown[] };
+        }>("thread/read", {
+          threadId,
+          includeTurns: true,
+        });
+        successfulRead = true;
+        for (const value of result.thread?.turns ?? []) {
+          const turn = toAppServerTurn(value);
+          if (turn?.items && turnClientUserMessageIds(turn).includes(clientUserMessageId)) {
+            return turn;
+          }
+        }
+      } catch (error) {
+        lastError = error;
+      }
+      if (attempt < 2) {
+        await Bun.sleep(50);
+      }
+    }
+    if (!successfulRead) {
+      throw lastError ?? new Error("Codex thread recovery was unavailable");
+    }
+    return null;
+  }
+
   private waitForTurn(
+    client: JsonRpcProcess,
     threadId: string,
     turnId: string,
     timeoutMs: number,
   ): Promise<string> {
+    if (this.client !== client) {
+      return Promise.reject(
+        new Error("Codex App Server stopped before the turn waiter was registered"),
+      );
+    }
     const completed = this.completedTurns.get(turnId);
     if (completed) {
       this.completedTurns.delete(turnId);
@@ -666,9 +865,11 @@ export class CodexAppServerClient {
         this.turnWaiters.delete(turnId);
         this.turnMessages.delete(turnId);
         this.abandonedTurns.add(turnId);
-        void this.client
-          ?.request("turn/interrupt", { threadId, turnId })
-          .catch(() => undefined);
+        if (this.client === client) {
+          void client
+            .request("turn/interrupt", { threadId, turnId })
+            .catch(() => undefined);
+        }
         reject(new Error("Codex turn timed out"));
       }, timeoutMs);
       this.turnWaiters.set(turnId, { resolve, reject, timeout });

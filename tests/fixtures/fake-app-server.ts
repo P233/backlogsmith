@@ -7,12 +7,37 @@ let threadMode: "consultation" | "planning" | "review" | "workspace" = "planning
 let currentThreadId = "thread-planning";
 const slowWorkspace = process.argv.includes("--slow-workspace");
 const slowReview = process.argv.includes("--slow-review");
+const delayedInitialize = process.argv.includes("--delayed-initialize");
+const completionOnTerminate = process.argv.includes("--completion-on-terminate");
+const delayedWorkspaceStart = process.argv.includes("--delayed-workspace-start");
+const unconfirmedWorkspaceStart = process.argv.includes(
+  "--unconfirmed-workspace-start",
+);
 let pendingWorkspaceTurn = false;
 let pendingReviewTurn = false;
 let workspaceTurnCount = 0;
+const recordedTurns = new Map<string, unknown[]>();
 
 function send(message: unknown): void {
   process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+
+if (completionOnTerminate) {
+  process.on("SIGTERM", () => {
+    send({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-stale-session",
+        turn: {
+          id: "turn-stale-session",
+          status: "completed",
+          items: [],
+          error: null,
+        },
+      },
+    });
+    setTimeout(() => process.exit(0), 5);
+  });
 }
 
 function handle(value: unknown): void {
@@ -21,7 +46,13 @@ function handle(value: unknown): void {
   }
   const message = value as { id?: number; method?: string; params?: unknown };
   if (message.method === "initialize" && message.id !== undefined) {
-    send({ id: message.id, result: { userAgent: "fake-app-server" } });
+    const respond = () =>
+      send({ id: message.id, result: { userAgent: "fake-app-server" } });
+    if (delayedInitialize) {
+      setTimeout(respond, 50);
+    } else {
+      respond();
+    }
     return;
   }
   if (message.method === "initialized") {
@@ -169,8 +200,22 @@ function handle(value: unknown): void {
     });
     return;
   }
+  if (message.method === "thread/read" && message.id !== undefined) {
+    const params = message.params as { threadId?: string };
+    send({
+      id: message.id,
+      result: {
+        thread: {
+          id: params.threadId,
+          turns: recordedTurns.get(params.threadId ?? "") ?? [],
+        },
+      },
+    });
+    return;
+  }
   if (message.method === "turn/start" && message.id !== undefined) {
     const params = message.params as {
+      clientUserMessageId?: string;
       input?: Array<{ text?: string }>;
       outputSchema?: unknown;
     };
@@ -184,6 +229,9 @@ function handle(value: unknown): void {
     }
     if (threadMode === "workspace") {
       workspaceTurnCount += 1;
+    }
+    if (threadMode === "workspace" && unconfirmedWorkspaceStart) {
+      return;
     }
     const turnId = threadMode === "workspace" && workspaceTurnCount > 1
       ? `turn-workspace-${workspaceTurnCount}`
@@ -208,6 +256,41 @@ function handle(value: unknown): void {
       phase: "final_answer",
       memoryCitation: null,
     };
+    if (threadMode === "workspace" && delayedWorkspaceStart) {
+      const userMessage = {
+        type: "userMessage",
+        id: `user-${turnId}`,
+        clientId: params.clientUserMessageId ?? null,
+        content: params.input ?? [],
+      };
+      const completedTurn = {
+        id: turnId,
+        status: "completed",
+        items: [userMessage, item],
+        error: null,
+      };
+      recordedTurns.set(currentThreadId, [completedTurn]);
+      setTimeout(() => {
+        send({ id: message.id, result: { turn: completedTurn } });
+      }, 50);
+      send({
+        method: "item/completed",
+        params: {
+          item,
+          threadId: currentThreadId,
+          turnId,
+          completedAtMs: 1,
+        },
+      });
+      send({
+        method: "turn/completed",
+        params: {
+          threadId: currentThreadId,
+          turn: completedTurn,
+        },
+      });
+      return;
+    }
     send({
       id: message.id,
       result: { turn: { id: turnId, status: "inProgress", items: [] } },

@@ -30,6 +30,13 @@ export interface JsonRpcProcessOptions {
   onNotification?: (method: string, params: unknown) => void;
 }
 
+export class JsonRpcRequestTimeoutError extends Error {
+  constructor(readonly method: string) {
+    super(`App Server request timed out: ${method}`);
+    this.name = "JsonRpcRequestTimeoutError";
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -85,13 +92,17 @@ export class JsonRpcProcess {
     void child.exited.then((exitCode) => this.handleExit(exitCode));
   }
 
-  async request<T>(method: string, params: unknown): Promise<T> {
+  async request<T>(
+    method: string,
+    params: unknown,
+    timeoutMs = this.requestTimeoutMs,
+  ): Promise<T> {
     const id = this.nextId++;
     const response = new Promise<unknown>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`App Server request timed out: ${method}`));
-      }, this.requestTimeoutMs);
+        reject(new JsonRpcRequestTimeoutError(method));
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timeout });
     });
 

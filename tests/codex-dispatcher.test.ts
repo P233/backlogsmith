@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { CodexDispatcher } from "../src/bun/codex-dispatcher";
+import { CodexTurnStartUncertainError } from "../src/bun/codex";
+import { DispatchStartUncertainError } from "../src/bun/dispatch-service";
 import type {
   DispatchRecord,
   PlanRecord,
@@ -120,7 +122,11 @@ const dispatch: DispatchRecord = {
 describe("CodexDispatcher", () => {
   test("requires and parses a structured semantic outcome", async () => {
     let receivedSchema: Record<string, unknown> | undefined;
+    let preparedCommand = "";
     const dispatcher = new CodexDispatcher({
+      prepareWorkspaceTurn: async (command) => {
+        preparedCommand = command;
+      },
       startWorkspaceTurn: async (_command, cwd, prompt, outputSchema) => {
         expect(cwd).toBe(project.root);
         expect(prompt).toContain("BacklogSmith owns the single package commit");
@@ -148,6 +154,8 @@ describe("CodexDispatcher", () => {
       warning: null,
     }));
 
+    await dispatcher.prepare();
+    expect(preparedCommand).toBe("fake-codex");
     const execution = await dispatcher.start({ project, plan, workPackage });
     expect(receivedSchema).toMatchObject({ type: "object", additionalProperties: false });
     await expect(execution.completion).resolves.toEqual({
@@ -156,6 +164,37 @@ describe("CodexDispatcher", () => {
       validation: ["bun test passed"],
       risks: [],
     });
+  });
+
+  test("converts an uncertain Codex turn start into a retained dispatch state signal", async () => {
+    const dispatcher = new CodexDispatcher({
+      startWorkspaceTurn: async () => {
+        throw new CodexTurnStartUncertainError(
+          "thread-uncertain",
+          "client-message-uncertain",
+          new Error("turn/start timed out"),
+        );
+      },
+      startWorkspaceFollowupTurn: async () => {
+        throw new Error("Unexpected follow-up turn");
+      },
+      interruptWorkspaceTurn: async () => undefined,
+    }, async () => ({
+      command: "fake-codex",
+      source: "path",
+      version: "test",
+      warning: null,
+    }));
+
+    try {
+      await dispatcher.start({ project, plan, workPackage });
+      throw new Error("Expected dispatcher.start to reject");
+    } catch (error) {
+      expect(error).toBeInstanceOf(DispatchStartUncertainError);
+      expect(error).toMatchObject({
+        threadId: "thread-uncertain",
+      });
+    }
   });
 
   test("continues the same thread with scoped package revision feedback", async () => {
