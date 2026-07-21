@@ -7,6 +7,7 @@ export interface ArtifactContract {
   installerDescription: string;
   platformLabel: string;
   prefix: string;
+  signingNotice: string | null;
   acceptsInstaller: (name: string) => boolean;
 }
 
@@ -26,6 +27,26 @@ export function resolveBuildChannel(
   return value;
 }
 
+export function assertRequestedBuildTarget(
+  args: readonly string[],
+  platform = process.platform,
+  architecture = process.arch,
+): void {
+  const argument = args.find((value) => value.startsWith("--target="));
+  if (!argument) {
+    return;
+  }
+  const target = argument.slice("--target=".length);
+  if (target !== "windows-x64") {
+    throw new Error(`Unsupported build target: ${target}`);
+  }
+  if (platform !== "win32" || architecture !== "x64") {
+    throw new Error(
+      "Windows x64 packages must be built on a Windows x64 host. Electrobun does not cross-compile; use the Build desktop artifacts GitHub Actions workflow from macOS or Linux.",
+    );
+  }
+}
+
 export function artifactContract(
   platform: string,
   architecture: string,
@@ -37,6 +58,7 @@ export function artifactContract(
       installerDescription: "a macOS DMG",
       platformLabel: `macOS ${architecture}`,
       prefix,
+      signingNotice: null,
       acceptsInstaller: (name) =>
         name.startsWith(`${prefix}-BacklogSmith`) && name.endsWith(".dmg"),
     };
@@ -47,6 +69,8 @@ export function artifactContract(
       installerDescription: "a Windows Setup ZIP",
       platformLabel: "Windows x64",
       prefix,
+      signingNotice:
+        "This Windows package is unsigned. SmartScreen or organization policy may block it; use it only for trusted testing until Authenticode signing is applied.",
       acceptsInstaller: (name) =>
         name.startsWith(`${prefix}-BacklogSmith-Setup`) && name.endsWith(".zip"),
     };
@@ -93,12 +117,13 @@ async function artifactFileNames(): Promise<string[]> {
     .sort((left, right) => left.localeCompare(right));
 }
 
-async function writeDistributionFiles(): Promise<void> {
+async function writeDistributionFiles(contract: ArtifactContract): Promise<void> {
   const notice = [
     "BacklogSmith desktop build",
     "",
     "Verify SHA256SUMS.txt before installing.",
     "Unsigned builds are for trusted testing only and do not establish publisher identity.",
+    ...(contract.signingNotice ? [contract.signingNotice] : []),
     "Build and signing guide: https://github.com/P233/backlogsmith/blob/main/docs/building.md",
     "",
   ].join("\n");
@@ -119,15 +144,19 @@ async function writeDistributionFiles(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  assertRequestedBuildTarget(process.argv.slice(2));
   const channel = resolveBuildChannel(process.argv.slice(2));
   const contract = artifactContract(process.platform, process.arch, channel);
   console.log(`Packaging BacklogSmith ${channel} for ${contract.platformLabel}`);
+  if (contract.signingNotice) {
+    console.warn(contract.signingNotice);
+  }
   await run(["bun", "run", "lint"]);
   await run(["bun", "run", "typecheck"]);
   await run(["bun", "run", "test"]);
   await run(["bun", "run", `build:${channel}`]);
   const artifacts = verifyArtifactNames(await artifactFileNames(), contract);
-  await writeDistributionFiles();
+  await writeDistributionFiles(contract);
   console.log(`Installer: artifacts/${artifacts.installer}`);
   console.log(`Update manifest: artifacts/${artifacts.updateManifest}`);
 }

@@ -17,6 +17,8 @@
     "package": "bun run scripts/build-desktop.ts",
     "package:canary": "bun run scripts/build-desktop.ts --channel=canary",
     "package:stable": "bun run scripts/build-desktop.ts --channel=stable",
+    "package:windows": "bun run scripts/build-desktop.ts --target=windows-x64",
+    "package:windows:canary": "bun run scripts/build-desktop.ts --target=windows-x64 --channel=canary",
     "lint": "eslint .",
     "test": "bun test",
     "typecheck": "tsc --noEmit",

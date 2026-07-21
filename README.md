@@ -1,8 +1,13 @@
 # BacklogSmith
 
+> ### 🛠️ Built entirely by GPT-5.6 Sol — an OpenAI Build Week project
+> Every line of BacklogSmith was written through an iterative collaboration with **GPT-5.6 Sol**. At runtime, the app itself uses **GPT-5.3 Codex Spark** to plan and review the work — so BacklogSmith is both a product *for* agent-assisted coding and a product *of* it.
+
 A local-first, repository-aware task planner and coding-agent dispatcher built with Electrobun.
 
-BacklogSmith keeps rough product and engineering requirements attached to the repository they affect. One Inbox submission may contain several unrelated or overlapping tasks. Every submission automatically recompiles the complete active Inbox into commit-sized work packages that can be dispatched into isolated Git worktrees.
+BacklogSmith is built for the messy middle of vibe coding: the changes you want to make rarely arrive as a clean backlog — they're fragmented, out of order, and easy to forget, especially the small product and UX details you notice along the way. Drop rough requirements into an Inbox attached to a Git repository, and BacklogSmith preserves your original entries, checks a bounded snapshot of the repository, and keeps a live plan of commit-sized work packages.
+
+A small change gets the smallest safe adjustment to that plan; overlapping, cross-cutting, or stale requirements trigger a larger reorganization instead. Each package carries a precise implementation prompt and its own acceptance criteria — editable before you approve anything — and every approved package runs in an isolated Git worktree, is independently reviewed against those same criteria, and is committed and merged only on your confirmation, never pushed on the agent's behalf.
 
 ## Current milestone
 
@@ -21,6 +26,19 @@ BacklogSmith keeps rough product and engineering requirements attached to the re
 - Return and publish one authoritative application snapshot after every selection, mutation, planning run, or background lifecycle transition.
 
 The next milestone expands real-agent failure validation and packaged UI automation. Provider adapters for Claude Code and other coding agents follow after the Codex lifecycle contract is exercised against those scenarios.
+
+## How compilation works
+
+BacklogSmith treats the Inbox as source and the plan as its compiled output. Each Inbox change is debounced and coalesced, then compiled against a bounded snapshot of the repository (Git metadata, a tracked-file path inventory, and an allowlist of architecture/configuration files — source contents are never scanned). The compiler runs on **GPT-5.3 Codex Spark** in an ephemeral, read-only sandbox with no tool use, using ChatGPT-backed authentication only.
+
+Compilation runs in one of two modes, chosen automatically:
+
+- **Incremental patch (default).** When the repository context fingerprint still matches the base plan and the change is additive and shallow, new entries are compiled as a bounded patch against a compact catalog of the existing packages. Package, requirement, and task identities are reused, so partial completion and dispatch history survive. Patch depth is capped.
+- **Full reconciliation (fallback).** When requirements overlap or cross-cut existing packages, the context has changed, prior entries were edited, or the patch depth is exceeded, BacklogSmith recompiles the complete active Inbox from scratch.
+
+Every compilation emits commit-sized **work packages** with a dependency graph. Each package carries concrete tasks, a precise implementation prompt, its own acceptance criteria, the likely files, and a proposed commit message — the prompt and acceptance criteria are editable before you approve anything, and the same criteria later drive the independent review.
+
+Output is validated **fail-closed** before it is stored: every Inbox requirement must be covered, package and task IDs must be unique, dependencies must resolve, and the dependency graph must be acyclic. A plan that fails any check is rejected rather than persisted. Accepted plans are immutable revisions linked to their parent, so replanning never mutates or loses an already-approved package.
 
 ## Requirements
 
@@ -80,6 +98,11 @@ current host, verifies required artifacts, and writes SHA-256 checksums. Use
 `bun run package:canary` for a test channel. Electrobun builds host-native
 artifacts, so the GitHub Actions `Build desktop artifacts` workflow runs the same
 command on macOS ARM64, macOS Intel, and Windows x64 runners.
+
+On Windows x64, use `bun run package:windows` for stable or
+`bun run package:windows:canary` for canary. These commands deliberately produce
+unsigned trusted-test artifacts, emit a SmartScreen warning, and fail fast on
+macOS or Linux instead of pretending to cross-compile.
 
 Unsigned artifacts remain test-only. Trusted testers can build from source to
 avoid downloaded-binary quarantine, but public distribution still requires

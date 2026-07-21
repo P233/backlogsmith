@@ -29,6 +29,17 @@ current machine:
 - macOS x64 produces a DMG and update archive for Intel Macs.
 - Windows x64 produces a ZIP containing the Setup executable and an update archive.
 
+On a Windows x64 host, the explicit Windows commands are:
+
+```powershell
+bun run package:windows
+bun run package:windows:canary
+```
+
+These commands fail immediately on macOS or Linux because Electrobun does not
+cross-compile. From those systems, run the `Build desktop artifacts` GitHub
+Actions workflow instead.
+
 The GitHub Actions workflow builds all three targets independently. It can be
 started manually with a stable/canary choice, and tags beginning with `v` also
 trigger it. Uploaded workflow artifacts are retained for 14 days.
@@ -48,6 +59,10 @@ On Windows, SmartScreen may show an unrecognized-app warning, and Smart App
 Control or organization policy can block the app without an override. Building
 locally can avoid download reputation checks, but it does not satisfy a policy
 that requires a trusted signature.
+
+The Windows commands currently produce unsigned artifacts intentionally. They
+print an unsigned-build warning and include the same warning in
+`DISTRIBUTION-NOTICE.txt`; `SHA256SUMS.txt` provides integrity checking only.
 
 Do not ask users to disable Gatekeeper, SmartScreen, Smart App Control, or system
 security policies globally.
