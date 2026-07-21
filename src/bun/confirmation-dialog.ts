@@ -5,10 +5,6 @@ const subjectSchema = z.string().trim().min(1).max(200);
 
 const confirmationRequestSchema = z.discriminatedUnion("action", [
   z.object({
-    action: z.literal("delete-task"),
-    subject: subjectSchema,
-  }).strict(),
-  z.object({
     action: z.literal("dispatch-package"),
     subject: subjectSchema,
     repositoryHead: z.string().regex(/^[0-9a-f]{7,64}$/i),
@@ -23,6 +19,11 @@ const confirmationRequestSchema = z.discriminatedUnion("action", [
   }).strict(),
   z.object({
     action: z.literal("accept-review"),
+    subject: subjectSchema,
+    unresolvedGaps: z.boolean(),
+  }).strict(),
+  z.object({
+    action: z.literal("accept-and-merge"),
     subject: subjectSchema,
     unresolvedGaps: z.boolean(),
   }).strict(),
@@ -42,17 +43,6 @@ export interface ConfirmationDialog {
 export function createConfirmationDialog(input: unknown): ConfirmationDialog {
   const request: ConfirmationRequest = confirmationRequestSchema.parse(input);
   switch (request.action) {
-    case "delete-task":
-      return {
-        type: "warning",
-        title: "Delete task?",
-        message: `Delete “${request.subject}”?`,
-        detail: "This cannot be undone.",
-        buttons: ["Cancel", "Delete"],
-        confirmId: 1,
-        defaultId: 0,
-        cancelId: 0,
-      };
     case "dispatch-package":
       return {
         type: "question",
@@ -99,6 +89,21 @@ export function createConfirmationDialog(input: unknown): ConfirmationDialog {
         detail:
           "BacklogSmith will create the single package commit. Nothing will be pushed or merged automatically.",
         buttons: ["Cancel", "Accept review"],
+        confirmId: 1,
+        defaultId: 0,
+        cancelId: 0,
+      };
+    case "accept-and-merge":
+      return {
+        type: request.unresolvedGaps ? "warning" : "question",
+        title: "Accept and merge?",
+        message: request.unresolvedGaps
+          ? `Accept “${request.subject}” despite unresolved gaps and attempt to merge it?`
+          : `Accept and merge “${request.subject}”?`,
+        detail:
+          "BacklogSmith will create the single package commit, check conflicts in an isolated preview, " +
+          "and merge only when that check passes. Conflicts leave the base worktree unchanged. Nothing will be pushed.",
+        buttons: ["Cancel", "Accept & merge"],
         confirmId: 1,
         defaultId: 0,
         cancelId: 0,

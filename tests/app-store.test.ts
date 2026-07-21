@@ -77,32 +77,38 @@ describe("AppStore", () => {
     store.close();
   });
 
-  test("owns repository-scoped tasks across worktrees", () => {
+  test("keeps repository-scoped task history ordered by submission", () => {
     const store = new AppStore(":memory:");
     store.saveProject(project());
     const first = task();
+    const second = task({
+      id: "14e97740-dfd3-44ad-8a21-4f518af5b9b0",
+      content: "Keep the second raw task.",
+      createdAt: "2026-07-15T13:00:00.000Z",
+      updatedAt: "2026-07-15T13:00:00.000Z",
+    });
     store.createTask(first, "/repo");
+    store.createTask(second, "/repo");
 
-    expect(store.listTasks(repositoryId)).toEqual([first]);
+    expect(store.listTasks(repositoryId)).toEqual([second, first]);
     expect(
-      store.setTaskStatus(
-        first.id,
-        "14e97740-dfd3-44ad-8a21-4f518af5b9b0",
-        "done",
-        "2026-07-15T13:00:00.000Z",
+      store.completeTask(
+        second.id,
+        "23d50ed5-c0bd-4245-9b6f-e3658d6290db",
+        "2026-07-15T14:00:00.000Z",
       ),
     ).toBeFalse();
     expect(
-      store.setTaskStatus(
-        first.id,
+      store.completeTask(
+        second.id,
         repositoryId,
-        "done",
-        "2026-07-15T13:00:00.000Z",
+        "2026-07-15T14:00:00.000Z",
       ),
     ).toBeTrue();
-    expect(store.listTasks(repositoryId)[0]?.status).toBe("done");
-    expect(store.deleteTask(first.id, repositoryId)).toBeTrue();
-    expect(store.listTasks(repositoryId)).toEqual([]);
+    expect(store.listTasks(repositoryId).map(({ id, status }) => ({ id, status }))).toEqual([
+      { id: second.id, status: "done" },
+      { id: first.id, status: "inbox" },
+    ]);
     store.close();
   });
 
@@ -110,7 +116,7 @@ describe("AppStore", () => {
     const store = new AppStore(":memory:");
     store.saveProject(project());
     const dispatch: DispatchRecord = {
-      schemaVersion: 4,
+      schemaVersion: 5,
       id: "d4978442-f4bd-43ad-8db2-69784a84990f",
       providerId: "codex",
       repositoryId,
@@ -148,6 +154,7 @@ describe("AppStore", () => {
       threadPresentationRevision: null,
       turnId: "turn-1",
       model: "test-model",
+      reasoningEffort: "medium",
       status: "running",
       agentOutcome: null,
       finalResponse: null,
@@ -158,6 +165,7 @@ describe("AppStore", () => {
       error: null,
       mergeStatus: "unavailable",
       mergeDetail: "The coding task has not completed",
+      mergePreparation: null,
       mergedAt: null,
       mergeCommit: null,
       transitions: [

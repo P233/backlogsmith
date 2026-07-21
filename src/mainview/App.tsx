@@ -11,19 +11,25 @@ import type {
   ConfirmationRequest,
   ConsultationRecord,
   DispatchRecord,
-  TaskItem,
+  ExecutionModelOption,
   ValidationCheck,
   ValidationSnapshot,
   WorkPackage,
 } from "../shared/rpc";
 import { desktopApi } from "./desktop";
 import { AppIcon } from "./AppIcon";
+import { CompletedPackages } from "./CompletedPackages";
 import { ConsultationPanel } from "./ConsultationPanel";
 import { DispatchReviewView } from "./DispatchReviewView";
+import { DispatchDialog } from "./DispatchDialog";
 import { HistorySidebar } from "./HistorySidebar";
 import { PackagePatchComposer } from "./PackagePatchComposer";
 import { PackageInspector } from "./PackageInspector";
-import { buildPackageViewModels } from "./package-view-model";
+import {
+  buildCompletedPackageDispatches,
+  buildPackageViewModels,
+  isDispatchUnmerged,
+} from "./package-view-model";
 import { PlanView } from "./PlanView";
 import {
   ProjectSidebar,
@@ -71,6 +77,11 @@ function App() {
   const [discovering, setDiscovering] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [executionModels, setExecutionModels] = useState<ExecutionModelOption[]>([]);
+  const [executionModelsError, setExecutionModelsError] = useState<string | null>(null);
+  const [executionModelsLoading, setExecutionModelsLoading] = useState(true);
+  const [executionModelsReloadKey, setExecutionModelsReloadKey] = useState(0);
+  const [dispatchDialogLogicalId, setDispatchDialogLogicalId] = useState<string | null>(null);
   const [workspacePanel, setWorkspacePanel] = useState<WorkspacePanelState>(null);
   const [selectedReviewDispatchId, setSelectedReviewDispatchId] = useState<string | null>(null);
   const historyToggleRef = useRef<HTMLButtonElement>(null);
@@ -78,6 +89,7 @@ function App() {
   const initialRequestStartedRef = useRef(false);
   const panelReturnFocusRef = useRef<HTMLElement | null>(null);
   const projectNavigationInFlightRef = useRef(false);
+  const dispatchStartInFlightRef = useRef(false);
   const reviewReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const closeWorkspacePanel = useCallback(() => {
@@ -114,6 +126,7 @@ function App() {
     }
     projectNavigationInFlightRef.current = true;
     setWorkspacePanel(null);
+    setDispatchDialogLogicalId(null);
     setError(null);
     setBusyAction(action);
     try {
@@ -220,6 +233,22 @@ function App() {
     () => currentPlan ? buildPackageViewModels(currentPlan, visibleDispatches) : [],
     [currentPlan, visibleDispatches],
   );
+  const plannedPackageRows = useMemo(
+    () => packageRows.filter(({ dispatch }) => isDispatchUnmerged(dispatch)),
+    [packageRows],
+  );
+  const completedDispatches = useMemo(
+    () => buildCompletedPackageDispatches(
+      visibleDispatches,
+      workspace?.project.worktreeId ?? null,
+    ),
+    [visibleDispatches, workspace?.project.worktreeId],
+  );
+  const dispatchDialogPackage = dispatchDialogLogicalId && currentPlan
+    ? currentPlan.packages.find(
+        (workPackage) => workPackage.logicalId === dispatchDialogLogicalId,
+      ) ?? null
+    : null;
   const inspectedPackageRow = workspacePanel?.kind === "package" &&
       workspacePanel.repositoryId === currentPlan?.repositoryId
     ? packageRows.find(
@@ -323,12 +352,41 @@ function App() {
   const busyOpenDispatchId = busyAction?.startsWith("open-codex:")
     ? busyAction.slice("open-codex:".length)
     : null;
+  const busyRevisionDispatchId = busyAction?.startsWith("request-changes:")
+    ? busyAction.slice("request-changes:".length)
+    : null;
   const showIntegrationStatus = busyAction === "validation" ||
     validation?.overall === "running" ||
     validation?.overall === "warn" ||
     validation?.overall === "fail";
   const taskComposerVisible = selectedReviewDispatchId === null &&
     (workspacePanel === null || historyOpen || projectConsultationOpen);
+
+  useEffect(() => {
+    let current = true;
+    setExecutionModels([]);
+    setExecutionModelsError(null);
+    setExecutionModelsLoading(true);
+    void desktopApi.listExecutionModels()
+      .then((models) => {
+        if (current) {
+          setExecutionModels(models);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (current) {
+          setExecutionModelsError(cause instanceof Error ? cause.message : String(cause));
+        }
+      })
+      .finally(() => {
+        if (current) {
+          setExecutionModelsLoading(false);
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [executionModelsReloadKey]);
 
   useEffect(() => {
     if (selectedReviewDispatchId && !selectedReviewDispatch) {
@@ -370,42 +428,6 @@ function App() {
     }
   }, [selectedRepositoryId]);
 
-  async function toggleTask(task: TaskItem) {
-    setError(null);
-    setBusyAction(task.id);
-    try {
-      setApplication(
-        await desktopApi.setTaskStatus(
-          task.id,
-          task.status === "inbox" ? "done" : "inbox",
-        ),
-      );
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function deleteTask(task: TaskItem) {
-    const preview = task.content.replace(/\s+/g, " ").slice(0, 100);
-    if (!(await requestConfirmation({
-      action: "delete-task",
-      subject: preview,
-    }))) {
-      return;
-    }
-    setError(null);
-    setBusyAction(task.id);
-    try {
-      setApplication(await desktopApi.deleteTask(task.id));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
   const replan = useCallback(async () => {
     setError(null);
     try {
@@ -445,28 +467,41 @@ function App() {
     }
   }, []);
 
-  const dispatchPackage = useCallback(async (workPackage: WorkPackage) => {
-    if (!currentPlan) {
-      return;
-    }
-    const approved = await requestConfirmation({
-      action: "dispatch-package",
-      subject: workPackage.title,
-      repositoryHead: currentPlan.repositoryHead,
-    });
-    if (!approved) {
-      return;
-    }
+  const dispatchPackage = useCallback((workPackage: WorkPackage) => {
     setError(null);
-    setBusyAction(`dispatch:${workPackage.id}`);
+    setDispatchDialogLogicalId(workPackage.logicalId);
+  }, []);
+
+  const confirmDispatch = useCallback(async (
+    model: string,
+    reasoningEffort: string,
+  ) => {
+    if (
+      dispatchStartInFlightRef.current ||
+      !currentPlan ||
+      !dispatchDialogPackage
+    ) {
+      return;
+    }
+    dispatchStartInFlightRef.current = true;
+    setError(null);
+    setBusyAction(`dispatch:${dispatchDialogPackage.id}`);
     try {
-      setApplication(await desktopApi.startDispatch(currentPlan.id, workPackage.id));
+      setApplication(await desktopApi.startDispatch(
+        currentPlan.id,
+        dispatchDialogPackage.id,
+        model,
+        reasoningEffort,
+      ));
+      setDispatchDialogLogicalId(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+      setDispatchDialogLogicalId(null);
     } finally {
+      dispatchStartInFlightRef.current = false;
       setBusyAction(null);
     }
-  }, [currentPlan, requestConfirmation]);
+  }, [currentPlan, dispatchDialogPackage]);
 
   async function cancelDispatch(dispatch: DispatchRecord) {
     if (!(await requestConfirmation({
@@ -671,10 +706,10 @@ function App() {
     }
   }, []);
 
-  const acceptDispatchReview = useCallback(async (dispatch: DispatchRecord) => {
+  const acceptAndMergeDispatch = useCallback(async (dispatch: DispatchRecord) => {
     const hasGaps = dispatch.review?.recommendation !== "approve";
     const approved = await requestConfirmation({
-      action: "accept-review",
+      action: "accept-and-merge",
       subject: dispatch.packageTitle,
       unresolvedGaps: hasGaps,
     });
@@ -682,15 +717,27 @@ function App() {
       return;
     }
     setError(null);
-    setBusyAction(`accept-review:${dispatch.id}`);
+    setBusyAction(`accept-and-merge:${dispatch.id}`);
     try {
-      setApplication(await desktopApi.acceptDispatchReview(dispatch.id));
+      setApplication(await desktopApi.acceptAndMergeDispatch(dispatch.id));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusyAction(null);
     }
   }, [requestConfirmation]);
+
+  const resolveDispatchConflicts = useCallback(async (dispatch: DispatchRecord) => {
+    setError(null);
+    setBusyAction(`resolve-conflicts:${dispatch.id}`);
+    try {
+      setApplication(await desktopApi.resolveDispatchConflicts(dispatch.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyAction(null);
+    }
+  }, []);
 
   const requestDispatchChanges = useCallback(async (
     dispatch: DispatchRecord,
@@ -708,6 +755,10 @@ function App() {
       setBusyAction(null);
     }
   }, []);
+
+  const retryDispatchRevision = useCallback(async (dispatch: DispatchRecord) => {
+    await requestDispatchChanges(dispatch, "");
+  }, [requestDispatchChanges]);
 
   const setDispatchCriterionVerification = useCallback(async (
     dispatch: DispatchRecord,
@@ -908,12 +959,14 @@ function App() {
                 busyAction={busyAction}
                 dispatch={selectedReviewDispatch}
                 key={selectedReviewDispatch.id}
-                onAccept={acceptDispatchReview}
+                onAccept={acceptAndMergeDispatch}
                 onBack={closeReview}
                 onDiscuss={discussDispatch}
                 onMerge={mergeDispatch}
                 onOpenThread={openCodexTask}
                 onReviewAgain={reviewDispatch}
+                onResolveConflicts={resolveDispatchConflicts}
+                onRetryRevision={retryDispatchRevision}
                 onSetCriterionVerification={setDispatchCriterionVerification}
               />
             ) : (
@@ -936,6 +989,7 @@ function App() {
                     busy={isBusy && !projectNavigationBusy}
                     busyOpenDispatchId={busyOpenDispatchId}
                     busyPackageId={busyPackageId}
+                    busyRevisionDispatchId={busyRevisionDispatchId}
                     inspectedPackageLogicalId={
                       workspacePanel?.kind === "package"
                         ? workspacePanel.logicalId
@@ -948,8 +1002,9 @@ function App() {
                     onOpenCodex={openCodexTask}
                     onOpenWorktree={openDispatchWorktree}
                     onReplan={replan}
+                    onRetryRevision={retryDispatchRevision}
                     onReview={showReview}
-                    packageRows={packageRows}
+                    packageRows={plannedPackageRows}
                     plan={currentPlan}
                     planning={planning}
                   />
@@ -976,16 +1031,21 @@ function App() {
                     </p>
                   </div>
                 )}
+                <CompletedPackages
+                  busy={isBusy && !projectNavigationBusy}
+                  busyOpenDispatchId={busyOpenDispatchId}
+                  dispatches={completedDispatches}
+                  onOpenCodex={openCodexTask}
+                  onOpenWorktree={openDispatchWorktree}
+                  onReview={showReview}
+                />
               </section>
             )}
           </div>
 
           {workspacePanel?.kind === "history" ? (
             <HistorySidebar
-              busy={isBusy}
               onClose={closeWorkspacePanel}
-              onDeleteTask={(task) => void deleteTask(task)}
-              onToggleTask={(task) => void toggleTask(task)}
               tasks={workspace?.tasks ?? []}
             />
           ) : workspacePanel?.kind === "consultation" ? (
@@ -1045,6 +1105,20 @@ function App() {
           visible={taskComposerVisible}
         />
       </main>
+
+      {dispatchDialogPackage ? (
+        <DispatchDialog
+          busy={busyPackageId === dispatchDialogPackage.id}
+          error={executionModelsError}
+          key={dispatchDialogPackage.logicalId}
+          loading={executionModelsLoading}
+          models={executionModels}
+          onClose={() => setDispatchDialogLogicalId(null)}
+          onConfirm={confirmDispatch}
+          onReload={() => setExecutionModelsReloadKey((value) => value + 1)}
+          workPackage={dispatchDialogPackage}
+        />
+      ) : null}
     </div>
   );
 }

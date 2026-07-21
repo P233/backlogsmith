@@ -7,6 +7,7 @@ import {
   CircleDotIcon,
   CodeIcon,
   GitMergeIcon,
+  RefreshIcon,
   SearchList01Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -18,6 +19,7 @@ import type {
   ReviewRecommendation,
 } from "../shared/rpc";
 import { AppIcon } from "./AppIcon";
+import { isDispatchRevisionRetryable } from "./package-view-model";
 
 const verdictLabels: Record<ReviewCriterionVerdict, string> = {
   passed: "Passed",
@@ -41,6 +43,8 @@ interface DispatchReviewViewProps {
   onMerge: (dispatch: DispatchRecord) => Promise<void>;
   onOpenThread: (dispatch: DispatchRecord) => Promise<void>;
   onReviewAgain: (dispatch: DispatchRecord) => Promise<void>;
+  onResolveConflicts: (dispatch: DispatchRecord) => Promise<void>;
+  onRetryRevision: (dispatch: DispatchRecord) => Promise<void>;
   onSetCriterionVerification: (
     dispatch: DispatchRecord,
     criterionId: string,
@@ -298,6 +302,8 @@ export function DispatchReviewView({
   onMerge,
   onOpenThread,
   onReviewAgain,
+  onResolveConflicts,
+  onRetryRevision,
   onSetCriterionVerification,
 }: DispatchReviewViewProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -336,9 +342,15 @@ export function DispatchReviewView({
   const isBusy = busyAction !== null;
   const reviewBusy = busyAction === `review:${dispatch.id}` ||
     review?.status === "running";
-  const acceptBusy = busyAction === `accept-review:${dispatch.id}`;
+  const acceptBusy = busyAction === `accept-and-merge:${dispatch.id}`;
   const mergeBusy = busyAction === `merge:${dispatch.id}`;
+  const conflictPreparation = dispatch.mergePreparation?.conflicts.length
+    ? dispatch.mergePreparation
+    : null;
   const openThreadBusy = busyAction === `open-codex:${dispatch.id}`;
+  const resolveConflictsBusy = busyAction === `resolve-conflicts:${dispatch.id}`;
+  const retryRevisionBusy = busyAction === `request-changes:${dispatch.id}`;
+  const revisionRetryable = isDispatchRevisionRetryable(dispatch);
   const reviewEditable = review?.status === "completed" &&
     dispatch.pendingFeedback.length === 0 &&
     dispatch.mergeCommit === null &&
@@ -420,6 +432,17 @@ export function DispatchReviewView({
               {reviewBusy ? "Reviewing…" : review ? "Review again" : "Run review"}
             </button>
           ) : null}
+          {revisionRetryable ? (
+            <button
+              className="bs-button bs-button--secondary"
+              type="button"
+              disabled={isBusy}
+              onClick={() => void onRetryRevision(dispatch)}
+            >
+              <AppIcon icon={RefreshIcon} />
+              {retryRevisionBusy ? "Retrying revision…" : "Retry revision"}
+            </button>
+          ) : null}
           {review?.status === "completed" && dispatch.pendingFeedback.length === 0 ? (
             <button
               className="bs-button bs-button--primary"
@@ -427,8 +450,8 @@ export function DispatchReviewView({
               disabled={isBusy}
               onClick={() => void onAccept(dispatch)}
             >
-              <AppIcon icon={CheckmarkCircle02Icon} />
-              {acceptBusy ? "Preparing commit…" : "Accept & prepare merge"}
+              <AppIcon icon={GitMergeIcon} />
+              {acceptBusy ? "Checking & merging…" : "Accept & merge"}
             </button>
           ) : null}
           {review?.status === "accepted" && dispatch.mergeStatus === "ready" ? (
@@ -439,7 +462,7 @@ export function DispatchReviewView({
               onClick={() => void onMerge(dispatch)}
             >
               <AppIcon icon={GitMergeIcon} />
-              {mergeBusy ? "Merging…" : "Merge into base"}
+              {mergeBusy ? "Rechecking & merging…" : "Retry merge"}
             </button>
           ) : null}
         </div>
@@ -468,7 +491,9 @@ export function DispatchReviewView({
             {review?.status === "failed" && "Review failed"}
             {review?.status === "completed" && review.recommendation &&
               recommendationLabels[review.recommendation]}
-            {review?.status === "accepted" && "Accepted by user"}
+            {review?.status === "accepted" && (
+              conflictPreparation ? "Merge blocked by conflicts" : "Accepted by user"
+            )}
           </strong>
           <progress
             aria-label={`${counts.passed} of ${counts.total} criteria passed`}
@@ -523,13 +548,91 @@ export function DispatchReviewView({
           </p>
         </div>
       ) : null}
+      {conflictPreparation ? (
+        <section className="bs-merge-conflicts" aria-labelledby="merge-conflicts-heading">
+          <header>
+            <div>
+              <span className="bs-section-label">Conflict preview</span>
+              <h2 id="merge-conflicts-heading">
+                Merge blocked in {conflictPreparation.conflicts.length} file
+                {conflictPreparation.conflicts.length === 1 ? "" : "s"}
+              </h2>
+            </div>
+            <div className="bs-merge-conflicts__actions">
+              <time dateTime={conflictPreparation.checkedAt}>
+                {new Date(conflictPreparation.checkedAt).toLocaleString()}
+              </time>
+              <button
+                className="bs-button bs-button--secondary"
+                type="button"
+                disabled={isBusy}
+                onClick={() => void onResolveConflicts(dispatch)}
+              >
+                <AppIcon icon={GitMergeIcon} />
+                {resolveConflictsBusy ? "Starting resolution…" : "Resolve with Codex"}
+              </button>
+            </div>
+          </header>
+          <p>
+            BacklogSmith checked the accepted package in an isolated worktree. The base
+            worktree was not changed. Compare both sides and the overlapping merge result
+            before deciding how to revise the package.
+          </p>
+          <div className="bs-merge-conflicts__heads" aria-label="Conflict snapshot commits">
+            <span title={conflictPreparation.baseHead}>
+              Base {conflictPreparation.baseHead.slice(0, 8)}
+            </span>
+            <span title={conflictPreparation.packageHead}>
+              Package {conflictPreparation.packageHead.slice(0, 8)}
+            </span>
+            <span title={conflictPreparation.mergeBase}>
+              Common base {conflictPreparation.mergeBase.slice(0, 8)}
+            </span>
+          </div>
+          <ol>
+            {conflictPreparation.conflicts.map((conflict, index) => (
+              <li key={conflict.path}>
+                <details open={index === 0}>
+                  <summary>
+                    <span>{conflict.path}</span>
+                    <span>{conflict.kind}</span>
+                  </summary>
+                  <div className="bs-merge-conflict__diffs">
+                    <section>
+                      <h3>Current base changes</h3>
+                      <pre><code>{conflict.baseDiff || "No textual diff available."}</code></pre>
+                    </section>
+                    <section>
+                      <h3>Package changes</h3>
+                      <pre><code>{conflict.packageDiff || "No textual diff available."}</code></pre>
+                    </section>
+                    <section>
+                      <h3>Merge overlap</h3>
+                      <pre><code>{conflict.conflictDiff || "No textual diff available."}</code></pre>
+                    </section>
+                  </div>
+                </details>
+              </li>
+            ))}
+          </ol>
+          {conflictPreparation.truncated ? (
+            <p role="note">
+              This preview was truncated to keep the project snapshot responsive. Open the
+              package worktree for the complete Git details.
+            </p>
+          ) : null}
+        </section>
+      ) : null}
       {review?.status === "accepted" ? (
         <div className="bs-review__notice" data-status="accepted">
-          <strong>This package is immutable now</strong>
-          <p>
-            Add any later requirement through the Task input. It will be planned as a follow-up
-            package instead of rewriting this accepted commit.
-          </p>
+          <strong>
+            {conflictPreparation
+              ? "The accepted package commit is preserved"
+              : "This package is immutable now"}
+          </strong>
+          <p>{conflictPreparation
+            ? "Resolving the conflict starts a new package revision on the checked base. The resolved result must pass an independent review before it can merge."
+            : "Add any later requirement through the Task input. It will be planned as a follow-up package instead of rewriting this accepted commit."}</p>
         </div>
       ) : null}
       {review?.summary ? (
@@ -677,6 +780,14 @@ export function DispatchReviewView({
                   empty="Initial approved package"
                   items={revision.feedback.map((item) => item.content)}
                 />
+                {revision.mergePreparation?.conflicts.length ? (
+                  <p>
+                    Conflict preview against {revision.mergePreparation.baseHead.slice(0, 8)}:
+                    {" "}{revision.mergePreparation.conflicts
+                      .map((conflict) => conflict.path)
+                      .join(", ")}
+                  </p>
+                ) : null}
                 {revision.finalResponse ? <p>{revision.finalResponse}</p> : null}
               </li>
             ))}

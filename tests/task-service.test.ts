@@ -66,7 +66,7 @@ describe("TaskService", () => {
     store.close();
   });
 
-  test("creates, completes and deletes a repository-owned raw task", () => {
+  test("creates an immutable repository-owned raw task", () => {
     const { service, store } = serviceFor();
     const created = service.create(registered, {
       content: "  Make imports recoverable.\n\nKeep the original context.  ",
@@ -82,25 +82,6 @@ describe("TaskService", () => {
       },
     ]);
 
-    const completed = service.setStatus(registered, {
-      id: created.tasks[0]?.id,
-      status: "done",
-    });
-    expect(completed.tasks[0]?.status).toBe("done");
-
-    const deleted = service.delete(registered, { id: created.tasks[0]?.id });
-    expect(deleted.tasks).toEqual([]);
-    store.close();
-  });
-
-  test("rejects a task mutation owned by another repository", () => {
-    const { service, store } = serviceFor();
-    expect(() =>
-      service.setStatus(registered, {
-        id: "14e97740-dfd3-44ad-8a21-4f518af5b9b0",
-        status: "done",
-      }),
-    ).toThrow("not found in this repository");
     store.close();
   });
 });

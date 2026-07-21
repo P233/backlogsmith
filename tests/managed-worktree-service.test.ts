@@ -219,7 +219,7 @@ describe("ManagedWorktreeService", () => {
     store.close();
   });
 
-  test("creates parallel package worktrees and merges both clean commits", async () => {
+  test("integrates parallel package worktrees as one linear commit each", async () => {
     const baseRoot = await mkdtemp(join(tmpdir(), "backlogsmith-managed-base-"));
     const managedRoot = await mkdtemp(join(tmpdir(), "backlogsmith-managed-roots-"));
     const submoduleRoot = await mkdtemp(join(tmpdir(), "backlogsmith-managed-submodule-"));
@@ -229,6 +229,7 @@ describe("ManagedWorktreeService", () => {
       await git(baseRoot, "init", "--initial-branch=main");
       await git(baseRoot, "config", "user.name", "BacklogSmith Test");
       await git(baseRoot, "config", "user.email", "test@backlogsmith.local");
+      await git(baseRoot, "config", "commit.gpgsign", "false");
       await writeFile(join(baseRoot, "feature.txt"), "before\n", "utf8");
       await writeFile(join(baseRoot, "other.txt"), "before\n", "utf8");
       await git(baseRoot, "add", "feature.txt", "other.txt");
@@ -347,7 +348,7 @@ describe("ManagedWorktreeService", () => {
       })).toBe(true);
 
       const dispatch: DispatchRecord = {
-        schemaVersion: 4,
+        schemaVersion: 5,
         id: dispatchId,
         providerId: "codex",
         repositoryId: base.selected.repositoryId,
@@ -372,6 +373,7 @@ describe("ManagedWorktreeService", () => {
         threadPresentationRevision: null,
         turnId: "turn-1",
         model: "test-model",
+        reasoningEffort: "medium",
         status: "completed",
         agentOutcome: "succeeded",
         finalResponse: "Done",
@@ -382,6 +384,7 @@ describe("ManagedWorktreeService", () => {
         error: null,
         mergeStatus: "unavailable",
         mergeDetail: "Checking",
+        mergePreparation: null,
         mergedAt: null,
         mergeCommit: null,
         transitions: [],
@@ -416,6 +419,7 @@ describe("ManagedWorktreeService", () => {
       await git(submoduleRoot, "init", "--initial-branch=main");
       await git(submoduleRoot, "config", "user.name", "BacklogSmith Test");
       await git(submoduleRoot, "config", "user.email", "test@backlogsmith.local");
+      await git(submoduleRoot, "config", "commit.gpgsign", "false");
       await writeFile(join(submoduleRoot, "module.txt"), "before\n", "utf8");
       await git(submoduleRoot, "add", "module.txt");
       await git(submoduleRoot, "commit", "-m", "Initial submodule state");
@@ -433,6 +437,7 @@ describe("ManagedWorktreeService", () => {
       const managedSubmodulePath = join(managedPath, "vendor/module");
       await git(managedSubmodulePath, "config", "user.name", "BacklogSmith Test");
       await git(managedSubmodulePath, "config", "user.email", "test@backlogsmith.local");
+      await git(managedSubmodulePath, "config", "commit.gpgsign", "false");
       await writeFile(join(managedSubmodulePath, "module.txt"), "after\n", "utf8");
       await git(managedSubmodulePath, "add", "module.txt");
       await git(managedSubmodulePath, "commit", "-m", "Update submodule state");
@@ -469,8 +474,10 @@ describe("ManagedWorktreeService", () => {
         detail: "Committed package is ready to merge",
       });
 
+      const firstPackageCommit = await git(managedPath, "rev-parse", "HEAD");
+      const secondPackageCommit = await git(otherManagedPath, "rev-parse", "HEAD");
       const firstMergeCommit = await manager.merge(dispatch);
-      expect(firstMergeCommit).not.toBe(plan.repositoryHead);
+      expect(firstMergeCommit).toBe(firstPackageCommit);
       await expect(manager.merge(dispatch)).resolves.toBe(firstMergeCommit);
       await expect(manager.evaluate(otherDispatch)).resolves.toEqual({
         status: "ready",
@@ -478,9 +485,127 @@ describe("ManagedWorktreeService", () => {
       });
       const secondMergeCommit = await manager.merge(otherDispatch);
       expect(secondMergeCommit).not.toBe(firstMergeCommit);
+      expect(secondMergeCommit).not.toBe(secondPackageCommit);
+      await expect(manager.merge(otherDispatch)).resolves.toBe(secondMergeCommit);
+      expect(
+        await git(
+          baseRoot,
+          "rev-list",
+          "--count",
+          `${plan.repositoryHead}..${secondMergeCommit}`,
+        ),
+      ).toBe("2");
+      expect(
+        await git(
+          baseRoot,
+          "rev-list",
+          "--merges",
+          "--count",
+          `${plan.repositoryHead}..${secondMergeCommit}`,
+        ),
+      ).toBe("0");
+      expect(
+        await git(baseRoot, "log", "-2", "--format=%s"),
+      ).toBe(`${otherPackage.commitMessage}\n${workPackage.commitMessage}`);
       expect(await readFile(join(baseRoot, "feature.txt"), "utf8")).toBe("after\n");
       expect(await readFile(join(baseRoot, "other.txt"), "utf8")).toBe("after\n");
       expect(await git(baseRoot, "status", "--short")).toBe("");
+
+      const refreshedBase = await registry.resolve(base.selected.worktreeId);
+      const conflictPackage: WorkPackage = {
+        ...workPackage,
+        id: "conflicting-feature",
+        logicalId: "logical-conflicting-feature",
+        title: "Conflict with a newer base",
+        commitMessage: "feat: conflicting feature",
+      };
+      const conflictPlan: PlanRecord = {
+        ...plan,
+        id: "8f0d4f84-2b10-4b91-96f4-63a6b0380260",
+        repositoryHead: refreshedBase.selected.head,
+        packages: [conflictPackage],
+      };
+      const conflictDispatchId = "59befd9c-20da-4980-8f09-1a2d19874cf8";
+      const conflictManaged = await manager.create(
+        refreshedBase,
+        conflictPlan,
+        conflictPackage,
+        conflictDispatchId,
+      );
+      const conflictManagedPath = conflictManaged.registered.selected.root;
+      managedPaths.push(conflictManagedPath);
+      await writeFile(join(conflictManagedPath, "feature.txt"), "package-version\n", "utf8");
+      const conflictDispatch: DispatchRecord = {
+        ...dispatch,
+        id: conflictDispatchId,
+        baseWorktreeId: refreshedBase.selected.worktreeId,
+        worktreeId: conflictManaged.registered.selected.worktreeId,
+        worktreePath: conflictManagedPath,
+        branch: conflictManaged.branch,
+        planId: conflictPlan.id,
+        packageId: conflictPackage.id,
+        packageLogicalId: conflictPackage.logicalId,
+        packageTitle: conflictPackage.title,
+        repositoryHead: conflictPlan.repositoryHead,
+        mergePreparation: null,
+      };
+      const conflictFingerprint = await manager.reviewFingerprint(conflictDispatch);
+      await expect(
+        manager.finalize(
+          conflictDispatch,
+          conflictPackage.commitMessage,
+          conflictFingerprint,
+        ),
+      ).resolves.toMatchObject({ status: "ready" });
+
+      await writeFile(join(baseRoot, "feature.txt"), "base-version\n", "utf8");
+      await git(baseRoot, "add", "feature.txt");
+      await git(baseRoot, "commit", "-m", "Advance base feature");
+
+      const conflictPreview = await manager.prepareMerge(conflictDispatch);
+      expect(conflictPreview).toMatchObject({
+        status: "blocked",
+        preparation: {
+          conflicts: [{
+            path: "feature.txt",
+            kind: "Both modified",
+          }],
+          truncated: false,
+        },
+      });
+      expect(conflictPreview.preparation?.conflicts[0]?.baseDiff).toContain(
+        "base-version",
+      );
+      expect(conflictPreview.preparation?.conflicts[0]?.packageDiff).toContain(
+        "package-version",
+      );
+      expect(conflictPreview.preparation?.conflicts[0]?.conflictDiff).not.toBe("");
+      expect(await readFile(join(baseRoot, "feature.txt"), "utf8")).toBe("base-version\n");
+      expect(await git(baseRoot, "status", "--short")).toBe("");
+      expect(await git(baseRoot, "worktree", "list", "--porcelain")).not.toContain(
+        ".merge-previews",
+      );
+      const preparedConflict = conflictPreview.preparation;
+      expect(preparedConflict).toBeDefined();
+      await manager.beginConflictResolution(conflictDispatch, {
+        ...preparedConflict!,
+        checkedAt: "2026-07-16T13:00:00.000Z",
+      });
+      expect(await manager.hasUnresolvedConflicts(conflictDispatch)).toBe(true);
+      expect(await readFile(join(conflictManagedPath, "feature.txt"), "utf8")).toContain(
+        "<<<<<<<",
+      );
+      await writeFile(join(conflictManagedPath, "feature.txt"), "resolved-version\n", "utf8");
+      await git(conflictManagedPath, "add", "feature.txt");
+      expect(await manager.hasUnresolvedConflicts(conflictDispatch)).toBe(false);
+      await manager.restoreConflictResolution(
+        conflictDispatch,
+        preparedConflict!.packageHead,
+      );
+      expect(await git(conflictManagedPath, "rev-parse", "HEAD")).toBe(
+        preparedConflict!.packageHead,
+      );
+      expect(await git(conflictManagedPath, "status", "--short")).toBe("");
     } finally {
       for (const managedPath of managedPaths) {
         await git(baseRoot, "worktree", "remove", "--force", managedPath).catch(() => undefined);

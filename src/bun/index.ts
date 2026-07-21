@@ -162,14 +162,15 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       openProject: (params) => applicationService.openProject(params),
       selectWorktree: (params) => applicationService.selectWorktree(params),
       createTask: (params) => applicationService.createTask(params),
-      setTaskStatus: (params) => applicationService.setTaskStatus(params),
-      deleteTask: (params) => applicationService.deleteTask(params),
       replan: () => applicationService.replan(),
       updatePlanItem: (params) => applicationService.updatePlanItem(params),
+      listExecutionModels: () => applicationService.listExecutionModels(),
       startDispatch: (params) => applicationService.startDispatch(params),
       cancelDispatch: (params) => applicationService.cancelDispatch(params),
       reviewDispatch: (params) => applicationService.reviewDispatch(params),
       acceptDispatchReview: (params) => applicationService.acceptDispatchReview(params),
+      acceptAndMergeDispatch: (params) => applicationService.acceptAndMergeDispatch(params),
+      resolveDispatchConflicts: (params) => applicationService.resolveDispatchConflicts(params),
       requestDispatchChanges: (params) =>
         applicationService.requestDispatchChanges(params),
       setDispatchCriterionVerification: (params) =>

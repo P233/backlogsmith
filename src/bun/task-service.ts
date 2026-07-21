@@ -1,19 +1,11 @@
 import { z } from "zod";
-import type { TaskStatus, WorkspaceSnapshot } from "../shared/rpc";
+import type { WorkspaceSnapshot } from "../shared/rpc";
 import type { AppStore } from "./app-store";
 import type { RegisteredProject } from "./project-registry-service";
 import { createWorkspaceSnapshot } from "./workspace-snapshot";
 
 const createTaskSchema = z.object({
   content: z.string().trim().min(1).max(20_000),
-});
-
-const taskMutationSchema = z.object({
-  id: z.string().uuid(),
-});
-
-const setTaskStatusSchema = taskMutationSchema.extend({
-  status: z.enum(["inbox", "done"]),
 });
 
 interface TaskServiceDependencies {
@@ -51,28 +43,6 @@ export class TaskService {
       },
       registered.selected.root,
     );
-    return this.load(registered);
-  }
-
-  setStatus(registered: RegisteredProject, input: unknown): WorkspaceSnapshot {
-    const parsed = setTaskStatusSchema.parse(input);
-    const updated = this.store.setTaskStatus(
-      parsed.id,
-      registered.project.repository.id,
-      parsed.status satisfies TaskStatus,
-      this.now().toISOString(),
-    );
-    if (!updated) {
-      throw new Error("Task was not found in this repository");
-    }
-    return this.load(registered);
-  }
-
-  delete(registered: RegisteredProject, input: unknown): WorkspaceSnapshot {
-    const parsed = taskMutationSchema.parse(input);
-    if (!this.store.deleteTask(parsed.id, registered.project.repository.id)) {
-      throw new Error("Task was not found in this repository");
-    }
     return this.load(registered);
   }
 }

@@ -114,13 +114,15 @@ export const ProjectSidebar = memo(function ProjectSidebar({
                 (worktree) => worktree.isMain && worktree.state === "available",
               ) ??
               project.worktrees.find((worktree) => worktree.state === "available");
+            const statusWorktree = project.worktrees.find(
+              (worktree) => worktree.isMain,
+            ) ?? preferred;
             const isSelected = project.repository.id === selectedRepositoryId;
-            const availabilityStatus = preferred?.dirty || preferred?.state !== "available"
+            const projectNeedsAttention = statusWorktree?.dirty ||
+              statusWorktree?.state !== "available";
+            const indicatorStatus = projectNeedsAttention
               ? "warning"
               : "ready";
-            const indicatorStatus = isSelected
-              ? currentProjectStatus?.tone ?? availabilityStatus
-              : availabilityStatus;
             return (
               <button
                 className="bs-project-item"

@@ -114,7 +114,7 @@ function dispatchForPackage(
   overrides: Partial<DispatchRecord> = {},
 ): DispatchRecord {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: crypto.randomUUID(),
     providerId: "test-agent",
     repositoryId,
@@ -138,6 +138,7 @@ function dispatchForPackage(
     threadPresentationRevision: null,
     turnId: "turn-1",
     model: "test-model",
+    reasoningEffort: "medium",
     status: "running",
     agentOutcome: null,
     finalResponse: null,
@@ -148,6 +149,7 @@ function dispatchForPackage(
     error: null,
     mergeStatus: "unavailable",
     mergeDetail: "Running",
+    mergePreparation: null,
     mergedAt: null,
     mergeCommit: null,
     transitions: [],
@@ -591,10 +593,9 @@ describe("PlanningService", () => {
     await waitForPlanning(service, store);
     const initialPackage = store.listPlans(worktreeId)[0]!.packages[0]!;
     store.recordDispatch(dispatchForPackage(initialPackage));
-    store.setTaskStatus(
+    store.completeTask(
       firstId,
       repositoryId,
-      "done",
       "2026-07-15T15:00:00.000Z",
     );
     const completed = waitForPlanCount(service, store, 2);

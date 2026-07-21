@@ -6,6 +6,8 @@ import {
 } from "../src/bun/codex";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-app-server.ts", import.meta.url));
+const EXECUTION_MODEL = "gpt-5.6-sol";
+const EXECUTION_EFFORT = "high";
 let client: CodexAppServerClient | null = null;
 
 interface CodexClientInternals {
@@ -62,9 +64,58 @@ describe("CodexAppServerClient", () => {
     await expect(
       Promise.all([
         connection,
-        client.prepareWorkspaceTurn("fake-codex"),
+        client.prepareWorkspaceTurn(
+          "fake-codex",
+          EXECUTION_MODEL,
+          EXECUTION_EFFORT,
+        ),
       ]),
     ).resolves.toBeDefined();
+  });
+
+  test("lists visible execution models with ordered reasoning efforts", async () => {
+    client = new CodexAppServerClient(() => [process.execPath, fixture]);
+    await expect(client.listExecutionModels("fake-codex")).resolves.toEqual([
+      {
+        id: EXECUTION_MODEL,
+        model: EXECUTION_MODEL,
+        displayName: "GPT-5.6 Sol",
+        description: "Flagship coding model",
+        isDefault: true,
+        supportedReasoningEfforts: [
+          { reasoningEffort: "medium", description: "Balanced reasoning" },
+          { reasoningEffort: EXECUTION_EFFORT, description: "Deeper reasoning" },
+        ],
+        defaultReasoningEffort: "medium",
+      },
+      {
+        id: "gpt-5.6-terra",
+        model: "gpt-5.6-terra",
+        displayName: "GPT-5.6 Terra",
+        description: "Balanced coding model",
+        isDefault: false,
+        supportedReasoningEfforts: [
+          { reasoningEffort: "low", description: "Faster reasoning" },
+          { reasoningEffort: "medium", description: "Balanced reasoning" },
+        ],
+        defaultReasoningEffort: "medium",
+      },
+    ]);
+    await expect(client.prepareWorkspaceTurn(
+      "fake-codex",
+      EXECUTION_MODEL,
+      "ultra",
+    )).rejects.toThrow("reasoning effort is not available");
+  });
+
+  test("caches the execution model catalog for the application session", async () => {
+    client = new CodexAppServerClient(() => [
+      process.execPath,
+      fixture,
+      "--reject-repeated-model-list",
+    ]);
+    const first = await client.listExecutionModels("fake-codex");
+    await expect(client.listExecutionModels("fake-codex")).resolves.toEqual(first);
   });
 
   test("does not let an in-flight connection survive an explicit stop", async () => {
@@ -98,12 +149,14 @@ describe("CodexAppServerClient", () => {
     const turn = await client.startWorkspaceTurn(
       "fake-codex",
       "/repo",
+      EXECUTION_MODEL,
+      EXECUTION_EFFORT,
       "Implement the approved item",
     );
     expect(turn).toMatchObject({
       threadId: "thread-workspace",
       turnId: "turn-workspace",
-      model: "gpt-5.3-codex-spark",
+      model: EXECUTION_MODEL,
     });
     await expect(turn.completion).resolves.toBe(
       "Implemented the approved plan items and ran tests.",
@@ -132,6 +185,8 @@ describe("CodexAppServerClient", () => {
     const turn = await client.startWorkspaceTurn(
       "fake-codex",
       "/repo",
+      EXECUTION_MODEL,
+      EXECUTION_EFFORT,
       "Implement the approved item",
       undefined,
       (event) => activity.push(event),
@@ -182,6 +237,8 @@ describe("CodexAppServerClient", () => {
       await client.startWorkspaceTurn(
         "fake-codex",
         "/repo",
+        EXECUTION_MODEL,
+        EXECUTION_EFFORT,
         "Implement the approved item",
       );
       throw new Error("Expected startWorkspaceTurn to reject");
@@ -198,6 +255,8 @@ describe("CodexAppServerClient", () => {
     const initial = await client.startWorkspaceTurn(
       "fake-codex",
       "/repo",
+      EXECUTION_MODEL,
+      EXECUTION_EFFORT,
       "Implement the approved item",
     );
     await initial.completion;
@@ -206,12 +265,14 @@ describe("CodexAppServerClient", () => {
       "fake-codex",
       initial.threadId,
       "/repo",
+      EXECUTION_MODEL,
+      EXECUTION_EFFORT,
       "Apply the requested package changes",
     );
     expect(revision).toMatchObject({
       threadId: initial.threadId,
       turnId: "turn-workspace-2",
-      model: "gpt-5.3-codex-spark",
+      model: EXECUTION_MODEL,
     });
     await expect(revision.completion).resolves.toBe(
       "Implemented the approved plan items and ran tests.",
@@ -223,6 +284,8 @@ describe("CodexAppServerClient", () => {
     const initial = await client.startWorkspaceTurn(
       "fake-codex",
       "/repo",
+      EXECUTION_MODEL,
+      EXECUTION_EFFORT,
       "Implement the approved item",
     );
     await initial.completion;
@@ -231,6 +294,8 @@ describe("CodexAppServerClient", () => {
       "fake-codex",
       initial.threadId,
       "/repo",
+      EXECUTION_MODEL,
+      EXECUTION_EFFORT,
       "# Package result\n\nReadable summary.",
     )).resolves.toBeUndefined();
 
@@ -238,6 +303,8 @@ describe("CodexAppServerClient", () => {
       "fake-codex",
       initial.threadId,
       "/repo",
+      EXECUTION_MODEL,
+      EXECUTION_EFFORT,
       "Apply one more change",
     );
     expect(revision.threadId).toBe(initial.threadId);
@@ -338,6 +405,8 @@ describe("CodexAppServerClient", () => {
     const turn = await client.startWorkspaceTurn(
       "fake-codex",
       "/repo",
+      EXECUTION_MODEL,
+      EXECUTION_EFFORT,
       "Implement the approved item",
     );
     const completion = turn.completion.catch((error: unknown) => error);

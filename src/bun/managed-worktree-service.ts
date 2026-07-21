@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir } from "node:fs/promises";
+import { lstat, mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
   DispatchRecord,
+  MergeConflictFile,
+  MergePreparation,
   MergeStatus,
   PlanRecord,
   WorkPackage,
@@ -20,6 +22,12 @@ interface GitResult {
 interface MergeEvaluation {
   detail: string;
   status: MergeStatus;
+}
+
+type MergePreparationSnapshot = Omit<MergePreparation, "checkedAt">;
+
+interface MergePreparationEvaluation extends MergeEvaluation {
+  preparation?: MergePreparationSnapshot;
 }
 
 interface ManagedWorktree {
@@ -42,6 +50,9 @@ interface ManagedWorktreeDependencies {
 }
 
 const REVIEW_HASH_CONCURRENCY = 8;
+const MAX_CONFLICT_FILES = 50;
+const MAX_CONFLICT_DIFF_LENGTH = 16_000;
+const MAX_CONFLICT_REPORT_LENGTH = 160_000;
 
 async function pathExists(path: string): Promise<boolean> {
   try {
@@ -112,6 +123,34 @@ function reviewFingerprintDigest(
   return createHash("sha256")
     .update(JSON.stringify({ fileHashes, head }))
     .digest("hex");
+}
+
+function boundedDiff(value: string, limit: number): [string, boolean] {
+  const suffix = "\n… Diff truncated by BacklogSmith …";
+  if (limit <= 0) {
+    return ["", value.length > 0];
+  }
+  return value.length <= limit
+    ? [value, false]
+    : limit <= suffix.length
+      ? [value.slice(0, limit), true]
+      : [`${value.slice(0, limit - suffix.length)}${suffix}`, true];
+}
+
+function conflictKind(stages: Set<number>): string {
+  if (stages.has(1) && stages.has(2) && stages.has(3)) {
+    return "Both modified";
+  }
+  if (!stages.has(1) && stages.has(2) && stages.has(3)) {
+    return "Both added";
+  }
+  if (stages.has(1) && stages.has(2) && !stages.has(3)) {
+    return "Deleted by package";
+  }
+  if (stages.has(1) && !stages.has(2) && stages.has(3)) {
+    return "Deleted in base";
+  }
+  return "File conflict";
 }
 
 export class ManagedWorktreeService {
@@ -241,46 +280,91 @@ export class ManagedWorktreeService {
     return status.stdout.trim().length > 0;
   }
 
-  async evaluate(dispatch: DispatchRecord): Promise<MergeEvaluation> {
-    if (dispatch.mergedAt) {
-      return { status: "merged", detail: "Merged into the base worktree" };
-    }
-    if (dispatch.status !== "completed") {
-      return { status: "unavailable", detail: "The coding task has not completed" };
+  async hasUnresolvedConflicts(
+    dispatch: Pick<DispatchRecord, "worktreeId">,
+  ): Promise<boolean> {
+    const managed = await this.registry.resolve(dispatch.worktreeId);
+    const conflicts = await this.runGit(managed.selected.root, [
+      "diff",
+      "--name-only",
+      "--diff-filter=U",
+    ]);
+    return conflicts.stdout.trim().length > 0;
+  }
+
+  async beginConflictResolution(
+    dispatch: DispatchRecord,
+    preparation: MergePreparation,
+  ): Promise<void> {
+    if (preparation.conflicts.length === 0) {
+      throw new Error("The selected package does not have prepared merge conflicts");
     }
     const [base, managed] = await Promise.all([
       this.registry.resolve(dispatch.baseWorktreeId),
       this.registry.resolve(dispatch.worktreeId),
     ]);
-    if (base.selected.dirty) {
-      return { status: "blocked", detail: "The base worktree has uncommitted changes" };
+    if (base.selected.dirty || managed.selected.dirty) {
+      throw new Error("Commit or stash worktree changes before resolving merge conflicts");
     }
-    if (managed.selected.dirty) {
-      return { status: "blocked", detail: "The package worktree has uncommitted changes" };
+    if (
+      base.selected.head !== preparation.baseHead ||
+      managed.selected.head !== preparation.packageHead
+    ) {
+      throw new Error("The conflict preview is stale; check the merge again");
     }
-    if (managed.selected.head === dispatch.repositoryHead) {
-      return { status: "blocked", detail: "The package did not create a commit" };
-    }
+    const acceptedRef = [
+      "refs",
+      "backlogsmith",
+      "accepted",
+      dispatch.id,
+      String(dispatch.revisionNumber),
+    ].join("/");
+    await this.runGit(managed.selected.root, [
+      "update-ref",
+      acceptedRef,
+      preparation.packageHead,
+    ]);
+    await this.runGit(managed.selected.root, [
+      "reset",
+      "--hard",
+      preparation.baseHead,
+    ]);
     try {
       await this.runGit(managed.selected.root, [
-        "merge-base",
-        "--is-ancestor",
-        dispatch.repositoryHead,
-        managed.selected.head,
+        "cherry-pick",
+        "--no-commit",
+        preparation.packageHead,
       ]);
-    } catch {
-      return { status: "blocked", detail: "The package commit is not based on the planned HEAD" };
+    } catch (error) {
+      if (await this.hasUnresolvedConflicts(dispatch)) {
+        return;
+      }
+      await this.restoreConflictResolution(dispatch, preparation.packageHead)
+        .catch(() => undefined);
+      throw error;
     }
-    const commitCount = Number((await this.runGit(managed.selected.root, [
-      "rev-list",
-      "--count",
-      `${dispatch.repositoryHead}..${managed.selected.head}`,
-    ])).stdout);
-    if (commitCount !== 1) {
-      return {
-        status: "blocked",
-        detail: `The package must contain exactly one commit; found ${commitCount}`,
-      };
+    await this.restoreConflictResolution(dispatch, preparation.packageHead);
+    throw new Error("The prepared conflicts no longer reproduce; check the merge again");
+  }
+
+  async restoreConflictResolution(
+    dispatch: DispatchRecord,
+    packageHead: string,
+  ): Promise<void> {
+    const managed = await this.registry.resolve(dispatch.worktreeId);
+    await this.runGit(managed.selected.root, ["cherry-pick", "--abort"])
+      .catch(() => undefined);
+    await this.runGit(managed.selected.root, ["reset", "--hard", packageHead]);
+  }
+
+  async evaluate(dispatch: DispatchRecord): Promise<MergeEvaluation> {
+    const packageEvaluation = await this.evaluatePackage(dispatch);
+    if ("evaluation" in packageEvaluation) {
+      return packageEvaluation.evaluation;
+    }
+    const base = await this.registry.resolve(dispatch.baseWorktreeId);
+    if (base.selected.dirty) {
+      return { status: "blocked", detail: "The base worktree has uncommitted changes" };
     }
     return base.selected.head === dispatch.repositoryHead
       ? { status: "ready", detail: "Committed package is ready to merge" }
@@ -291,7 +375,7 @@ export class ManagedWorktreeService {
     dispatch: DispatchRecord,
     commitMessage: string,
     expectedFingerprint: string,
-  ): Promise<MergeEvaluation & { acceptedWorktreeFingerprint?: string }> {
+  ): Promise<MergePreparationEvaluation & { acceptedWorktreeFingerprint?: string }> {
     if (await this.reviewFingerprint(dispatch) !== expectedFingerprint) {
       return {
         status: "blocked",
@@ -341,16 +425,302 @@ export class ManagedWorktreeService {
         };
       }
     }
+    const packageEvaluation = await this.evaluatePackage(dispatch);
+    if ("evaluation" in packageEvaluation) {
+      return packageEvaluation.evaluation;
+    }
+    return {
+      ...await this.prepareMerge(dispatch),
+      acceptedWorktreeFingerprint: reviewFingerprintDigest(finalizedHead, []),
+    };
+  }
+
+  async prepareMerge(dispatch: DispatchRecord): Promise<MergePreparationEvaluation> {
     const evaluation = await this.evaluate(dispatch);
-    return evaluation.status === "ready"
-      ? {
-          ...evaluation,
-          acceptedWorktreeFingerprint: reviewFingerprintDigest(
-            finalizedHead,
-            [],
-          ),
+    if (evaluation.status !== "ready") {
+      return evaluation;
+    }
+    const [base, managed] = await Promise.all([
+      this.registry.resolve(dispatch.baseWorktreeId),
+      this.registry.resolve(dispatch.worktreeId),
+    ]);
+    const baseHead = base.selected.head;
+    const packageHead = managed.selected.head;
+    const mergeBase = (await this.runGit(base.selected.root, [
+      "merge-base",
+      baseHead,
+      packageHead,
+    ])).stdout;
+    const emptyPreparation = (): MergePreparationSnapshot => ({
+      baseHead,
+      packageHead,
+      mergeBase,
+      conflicts: [],
+      truncated: false,
+    });
+    try {
+      await this.runGit(base.selected.root, [
+        "merge-base",
+        "--is-ancestor",
+        packageHead,
+        baseHead,
+      ]);
+      return {
+        status: "ready",
+        detail: "The package is already integrated into the base worktree",
+        preparation: emptyPreparation(),
+      };
+    } catch {
+      // The exact package commit is not integrated; check its patch before preflight.
+    }
+    if (await this.isPackagePatchIntegrated(
+      base.selected.root,
+      baseHead,
+      packageHead,
+      dispatch.repositoryHead,
+    )) {
+      return {
+        status: "ready",
+        detail: "The package is already integrated into the base worktree",
+        preparation: emptyPreparation(),
+      };
+    }
+
+    const previewRoot = join(
+      this.rootDirectory,
+      ".merge-previews",
+      dispatch.baseWorktreeId,
+    );
+    await this.cleanupMergePreviews(base.selected.root, previewRoot);
+    const previewPath = join(previewRoot, crypto.randomUUID());
+    await mkdir(dirname(previewPath), { recursive: true });
+    let created = false;
+    try {
+      await this.runGit(base.selected.root, [
+        "worktree",
+        "add",
+        "--detach",
+        previewPath,
+        baseHead,
+      ]);
+      created = true;
+      try {
+        await this.runGit(previewPath, [
+          "cherry-pick",
+          "--no-commit",
+          packageHead,
+        ]);
+        return {
+          status: "ready",
+          detail: baseHead === dispatch.repositoryHead
+            ? "Committed package is ready to merge"
+            : "Base advanced; conflict preflight passed",
+          preparation: emptyPreparation(),
+        };
+      } catch (mergeError) {
+        const conflictPaths = (await this.runGit(previewPath, [
+          "diff",
+          "--name-only",
+          "--diff-filter=U",
+          "-z",
+        ])).stdout.split("\0").filter(Boolean);
+        if (conflictPaths.length === 0) {
+          throw mergeError;
         }
-      : evaluation;
+        const { conflicts, truncated } = await this.describeConflicts(
+          base.selected.root,
+          previewPath,
+          mergeBase,
+          baseHead,
+          packageHead,
+          conflictPaths,
+        );
+        return {
+          status: "blocked",
+          detail: `Merge conflict in ${conflictPaths.length} file${
+            conflictPaths.length === 1 ? "" : "s"
+          }; inspect the conflict preview`,
+          preparation: {
+            baseHead,
+            packageHead,
+            mergeBase,
+            conflicts,
+            truncated,
+          },
+        };
+      }
+    } finally {
+      if (created) {
+        await this.runGit(previewPath, ["cherry-pick", "--abort"])
+          .catch(() => undefined);
+        await this.runGit(base.selected.root, [
+          "worktree",
+          "remove",
+          "--force",
+          previewPath,
+        ]);
+      }
+      await rm(previewPath, { recursive: true, force: true });
+      await this.runGit(base.selected.root, ["worktree", "prune"]);
+    }
+  }
+
+  private async evaluatePackage(dispatch: DispatchRecord): Promise<
+    | { managed: RegisteredProject }
+    | { evaluation: MergeEvaluation }
+  > {
+    if (dispatch.mergedAt) {
+      return {
+        evaluation: { status: "merged", detail: "Merged into the base worktree" },
+      };
+    }
+    if (dispatch.status !== "completed") {
+      return {
+        evaluation: { status: "unavailable", detail: "The coding task has not completed" },
+      };
+    }
+    const managed = await this.registry.resolve(dispatch.worktreeId);
+    if (managed.selected.dirty) {
+      return {
+        evaluation: { status: "blocked", detail: "The package worktree has uncommitted changes" },
+      };
+    }
+    if (managed.selected.head === dispatch.repositoryHead) {
+      return {
+        evaluation: { status: "blocked", detail: "The package did not create a commit" },
+      };
+    }
+    try {
+      await this.runGit(managed.selected.root, [
+        "merge-base",
+        "--is-ancestor",
+        dispatch.repositoryHead,
+        managed.selected.head,
+      ]);
+    } catch {
+      return {
+        evaluation: {
+          status: "blocked",
+          detail: "The package commit is not based on the planned HEAD",
+        },
+      };
+    }
+    const commitCount = Number((await this.runGit(managed.selected.root, [
+      "rev-list",
+      "--count",
+      `${dispatch.repositoryHead}..${managed.selected.head}`,
+    ])).stdout);
+    return commitCount === 1
+      ? { managed }
+      : {
+          evaluation: {
+            status: "blocked",
+            detail: `The package must contain exactly one commit; found ${commitCount}`,
+          },
+        };
+  }
+
+  private async isPackagePatchIntegrated(
+    baseRoot: string,
+    baseHead: string,
+    packageHead: string,
+    packageBase: string,
+  ): Promise<boolean> {
+    const result = await this.runGit(baseRoot, [
+      "cherry",
+      baseHead,
+      packageHead,
+      packageBase,
+    ]);
+    const entries = result.stdout.split("\n").filter(Boolean);
+    return entries.length === 1 && entries[0]?.startsWith("- ") === true;
+  }
+
+  private async cleanupMergePreviews(baseRoot: string, previewRoot: string): Promise<void> {
+    const worktrees = await this.runGit(baseRoot, [
+      "worktree",
+      "list",
+      "--porcelain",
+      "-z",
+    ]);
+    const previewPrefix = `${previewRoot}/`;
+    const paths = worktrees.stdout
+      .split("\0")
+      .filter((field) => field.startsWith("worktree "))
+      .map((field) => field.slice("worktree ".length))
+      .filter((path) => path === previewRoot || path.startsWith(previewPrefix));
+    for (const path of paths) {
+      await this.runGit(baseRoot, ["worktree", "remove", "--force", path]);
+    }
+    await rm(previewRoot, { recursive: true, force: true });
+    await this.runGit(baseRoot, ["worktree", "prune"]);
+  }
+
+  private async describeConflicts(
+    baseRoot: string,
+    previewRoot: string,
+    mergeBase: string,
+    baseHead: string,
+    packageHead: string,
+    paths: string[],
+  ): Promise<{ conflicts: MergeConflictFile[]; truncated: boolean }> {
+    let remaining = MAX_CONFLICT_REPORT_LENGTH;
+    let truncated = paths.length > MAX_CONFLICT_FILES;
+    const conflicts: MergeConflictFile[] = [];
+    for (const path of paths.slice(0, MAX_CONFLICT_FILES)) {
+      const [stageResult, baseResult, packageResult, conflictResult] = await Promise.all([
+        this.runGit(previewRoot, ["ls-files", "-u", "-z", "--", path]),
+        this.runGit(baseRoot, [
+          "diff",
+          "--no-color",
+          "--no-ext-diff",
+          "--unified=6",
+          `${mergeBase}..${baseHead}`,
+          "--",
+          path,
+        ]),
+        this.runGit(baseRoot, [
+          "diff",
+          "--no-color",
+          "--no-ext-diff",
+          "--unified=6",
+          `${mergeBase}..${packageHead}`,
+          "--",
+          path,
+        ]),
+        this.runGit(previewRoot, [
+          "diff",
+          "--cc",
+          "--no-color",
+          "--no-ext-diff",
+          "--unified=6",
+          "--",
+          path,
+        ]),
+      ]);
+      const stages = new Set(
+        stageResult.stdout
+          .split("\0")
+          .map((record) => /\s([123])\t/.exec(record)?.[1])
+          .filter((stage): stage is string => Boolean(stage))
+          .map(Number),
+      );
+      const take = (value: string): string => {
+        const limit = Math.min(MAX_CONFLICT_DIFF_LENGTH, Math.max(0, remaining));
+        const [bounded, wasTruncated] = boundedDiff(value, limit);
+        remaining -= bounded.length;
+        truncated ||= wasTruncated;
+        return bounded;
+      };
+      conflicts.push({
+        path,
+        kind: conflictKind(stages),
+        baseDiff: take(baseResult.stdout),
+        packageDiff: take(packageResult.stdout),
+        conflictDiff: take(conflictResult.stdout),
+      });
+    }
+    return { conflicts, truncated };
   }
 
   async reviewFingerprint(dispatch: DispatchRecord): Promise<string> {
@@ -398,7 +768,10 @@ export class ManagedWorktreeService {
     return reviewFingerprintDigest(head.stdout, fileHashes);
   }
 
-  async merge(dispatch: DispatchRecord): Promise<string> {
+  async merge(
+    dispatch: DispatchRecord,
+    preparation?: MergePreparation,
+  ): Promise<string> {
     const evaluation = await this.evaluate(dispatch);
     if (evaluation.status !== "ready") {
       throw new Error(evaluation.detail);
@@ -407,6 +780,16 @@ export class ManagedWorktreeService {
       this.registry.resolve(dispatch.baseWorktreeId),
       this.registry.resolve(dispatch.worktreeId),
     ]);
+    if (
+      preparation &&
+      (
+        preparation.baseHead !== base.selected.head ||
+        preparation.packageHead !== managed.selected.head ||
+        preparation.conflicts.length > 0
+      )
+    ) {
+      throw new Error("The merge preparation is stale; check conflicts again");
+    }
     try {
       await this.runGit(base.selected.root, [
         "merge-base",
@@ -416,19 +799,39 @@ export class ManagedWorktreeService {
       ]);
       return base.selected.head;
     } catch {
-      // The package is not integrated yet; perform the guarded merge below.
+      // The exact package commit is not integrated; check for a prior cherry-pick below.
     }
-    try {
+    if (await this.isPackagePatchIntegrated(
+      base.selected.root,
+      base.selected.head,
+      managed.selected.head,
+      dispatch.repositoryHead,
+    )) {
+      return base.selected.head;
+    }
+    const canFastForward = await this.runGit(base.selected.root, [
+      "merge-base",
+      "--is-ancestor",
+      base.selected.head,
+      managed.selected.head,
+    ]).then(() => true).catch(() => false);
+    if (canFastForward) {
       await this.runGit(base.selected.root, [
         "merge",
-        "--no-ff",
-        "--no-commit",
-        dispatch.branch,
+        "--ff-only",
+        managed.selected.head,
       ]);
-      await this.runGit(base.selected.root, ["commit", "--no-edit"]);
-    } catch (error) {
-      await this.runGit(base.selected.root, ["merge", "--abort"]).catch(() => undefined);
-      throw error;
+    } else {
+      try {
+        await this.runGit(base.selected.root, [
+          "cherry-pick",
+          managed.selected.head,
+        ]);
+      } catch (error) {
+        await this.runGit(base.selected.root, ["cherry-pick", "--abort"])
+          .catch(() => undefined);
+        throw error;
+      }
     }
     const mergeCommit = (await this.runGit(base.selected.root, ["rev-parse", "HEAD"])).stdout;
     await this.registry.register(base.selected.root).catch((error: unknown) => {

@@ -10,6 +10,9 @@ import type {
   WorktreeContext,
 } from "../src/shared/rpc";
 
+const EXECUTION_MODEL = "gpt-5.6-sol";
+const EXECUTION_EFFORT = "high";
+
 const project: WorktreeContext = {
   repositoryId: "94bed121-3498-477e-bfa2-6842da2dd459",
   worktreeId: "ee81d076-8b94-48c1-87a7-ff1b49406799",
@@ -75,7 +78,7 @@ const plan: PlanRecord = {
 };
 
 const dispatch: DispatchRecord = {
-  schemaVersion: 4,
+  schemaVersion: 5,
   id: "d4978442-f4bd-43ad-8db2-69784a84990f",
   providerId: "codex",
   repositoryId: project.repositoryId,
@@ -104,7 +107,8 @@ const dispatch: DispatchRecord = {
   threadId: "thread-1",
   threadPresentationRevision: null,
   turnId: null,
-  model: null,
+  model: EXECUTION_MODEL,
+  reasoningEffort: EXECUTION_EFFORT,
   status: "starting",
   agentOutcome: null,
   finalResponse: null,
@@ -115,6 +119,7 @@ const dispatch: DispatchRecord = {
   error: null,
   mergeStatus: "unavailable",
   mergeDetail: "Revision is starting",
+  mergePreparation: null,
   mergedAt: null,
   mergeCommit: null,
   transitions: [],
@@ -128,17 +133,38 @@ describe("CodexDispatcher", () => {
     let preparedCommand = "";
     const activity: DispatchActivityUpdate[] = [];
     const dispatcher = new CodexDispatcher({
-      prepareWorkspaceTurn: async (command) => {
+      listExecutionModels: async (command) => {
+        expect(command).toBe("fake-codex");
+        return [{
+          id: EXECUTION_MODEL,
+          model: EXECUTION_MODEL,
+          displayName: "GPT-5.6 Sol",
+          description: "Flagship coding model",
+          isDefault: true,
+          supportedReasoningEfforts: [{
+            reasoningEffort: EXECUTION_EFFORT,
+            description: "Deeper reasoning",
+          }],
+          defaultReasoningEffort: EXECUTION_EFFORT,
+        }];
+      },
+      prepareWorkspaceTurn: async (command, model, reasoningEffort) => {
         preparedCommand = command;
+        expect(model).toBe(EXECUTION_MODEL);
+        expect(reasoningEffort).toBe(EXECUTION_EFFORT);
       },
       startWorkspaceTurn: async (
         _command,
         cwd,
+        model,
+        reasoningEffort,
         prompt,
         outputSchema,
         onActivity,
       ) => {
         expect(cwd).toBe(project.root);
+        expect(model).toBe(EXECUTION_MODEL);
+        expect(reasoningEffort).toBe(EXECUTION_EFFORT);
         expect(prompt).toContain("BacklogSmith owns the single package commit");
         expect(prompt).toContain(
           "Do not emit progress messages, partial results, or an outcome object",
@@ -198,7 +224,7 @@ describe("CodexDispatcher", () => {
         return {
           threadId: "thread-1",
           turnId: "turn-1",
-          model: "gpt-5.3-codex-spark",
+          model: EXECUTION_MODEL,
           completion: Promise.resolve(JSON.stringify({
             outcome: "succeeded",
             summary: "Implemented and verified the package.",
@@ -221,9 +247,14 @@ describe("CodexDispatcher", () => {
       warning: null,
     }));
 
-    await dispatcher.prepare();
+    await expect(dispatcher.listModels()).resolves.toEqual([
+      expect.objectContaining({ model: EXECUTION_MODEL }),
+    ]);
+    await dispatcher.prepare(EXECUTION_MODEL, EXECUTION_EFFORT);
     expect(preparedCommand).toBe("fake-codex");
     const execution = await dispatcher.start({
+      model: EXECUTION_MODEL,
+      reasoningEffort: EXECUTION_EFFORT,
       onActivity: (event) => activity.push(event),
       project,
       plan,
@@ -291,6 +322,8 @@ describe("CodexDispatcher", () => {
 
     try {
       await dispatcher.start({
+        model: EXECUTION_MODEL,
+        reasoningEffort: EXECUTION_EFFORT,
         onActivity: () => undefined,
         project,
         plan,
@@ -315,15 +348,19 @@ describe("CodexDispatcher", () => {
         _command,
         threadId,
         cwd,
+        model,
+        reasoningEffort,
         prompt,
       ) => {
         expect(threadId).toBe("thread-1");
         expect(cwd).toBe(dispatch.worktreePath);
+        expect(model).toBe(EXECUTION_MODEL);
+        expect(reasoningEffort).toBe(EXECUTION_EFFORT);
         receivedPrompt = prompt;
         return {
           threadId,
           turnId: "turn-2",
-          model: "gpt-5.3-codex-spark",
+          model: EXECUTION_MODEL,
           completion: Promise.resolve(JSON.stringify({
             outcome: "succeeded",
             summary: "Applied and verified the requested changes.",
@@ -366,6 +403,8 @@ describe("CodexDispatcher", () => {
     const received: Array<{
       command: string;
       cwd: string;
+      model: string;
+      reasoningEffort: string | null;
       report: string;
       threadId: string;
     }> = [];
@@ -376,8 +415,15 @@ describe("CodexDispatcher", () => {
       startWorkspaceFollowupTurn: async () => {
         throw new Error("Unexpected revision turn");
       },
-      appendReadableReportTurn: async (command, threadId, cwd, report) => {
-        received.push({ command, cwd, report, threadId });
+      appendReadableReportTurn: async (
+        command,
+        threadId,
+        cwd,
+        model,
+        reasoningEffort,
+        report,
+      ) => {
+        received.push({ command, cwd, model, reasoningEffort, report, threadId });
       },
       interruptWorkspaceTurn: async () => undefined,
     }, async () => ({
@@ -399,6 +445,8 @@ describe("CodexDispatcher", () => {
     expect(received).toEqual([{
       command: "fake-codex",
       cwd: project.root,
+      model: EXECUTION_MODEL,
+      reasoningEffort: EXECUTION_EFFORT,
       threadId: "thread-1",
       report: `# Implement package
 

@@ -25,10 +25,6 @@ export interface ValidationSnapshot {
 
 export type ConfirmationRequest =
   | {
-      action: "delete-task";
-      subject: string;
-    }
-  | {
       action: "dispatch-package";
       subject: string;
       repositoryHead: string;
@@ -43,6 +39,11 @@ export type ConfirmationRequest =
     }
   | {
       action: "accept-review";
+      subject: string;
+      unresolvedGaps: boolean;
+    }
+  | {
+      action: "accept-and-merge";
       subject: string;
       unresolvedGaps: boolean;
     };
@@ -144,6 +145,21 @@ export interface DiscoveredProject {
   name: string;
   originUrl: string | null;
   lastUsedAt: string;
+}
+
+export interface ExecutionModelOption {
+  id: string;
+  model: string;
+  displayName: string;
+  description: string;
+  isDefault: boolean;
+  supportedReasoningEfforts: ExecutionReasoningEffortOption[];
+  defaultReasoningEffort: string;
+}
+
+export interface ExecutionReasoningEffortOption {
+  reasoningEffort: string;
+  description: string;
 }
 
 export interface RepositoryRecord {
@@ -250,6 +266,23 @@ export type DispatchStatus =
   | "interrupted";
 
 export type MergeStatus = "unavailable" | "ready" | "blocked" | "merged";
+
+export interface MergeConflictFile {
+  path: string;
+  kind: string;
+  baseDiff: string;
+  packageDiff: string;
+  conflictDiff: string;
+}
+
+export interface MergePreparation {
+  baseHead: string;
+  packageHead: string;
+  mergeBase: string;
+  checkedAt: string;
+  conflicts: MergeConflictFile[];
+  truncated: boolean;
+}
 export type AgentOutcome = "succeeded" | "blocked" | "failed";
 export type ReviewCriterionVerdict =
   | "passed"
@@ -355,12 +388,15 @@ export interface DispatchFeedback {
 
 export interface DispatchRevision {
   number: number;
+  repositoryHead: string;
+  mergePreparation: MergePreparation | null;
   feedback: DispatchFeedback[];
   startedAt: string;
   completedAt: string;
   threadId: string | null;
   turnId: string | null;
   model: string | null;
+  reasoningEffort: string | null;
   status: DispatchStatus;
   agentOutcome: AgentOutcome | null;
   finalResponse: string | null;
@@ -404,7 +440,7 @@ export function settleDispatchActivity(
 }
 
 export interface DispatchRecord {
-  schemaVersion: 4;
+  schemaVersion: 5;
   id: string;
   providerId: string;
   repositoryId: string;
@@ -429,6 +465,7 @@ export interface DispatchRecord {
   threadPresentationRevision: number | null;
   turnId: string | null;
   model: string | null;
+  reasoningEffort: string | null;
   status: DispatchStatus;
   agentOutcome: AgentOutcome | null;
   finalResponse: string | null;
@@ -439,6 +476,7 @@ export interface DispatchRecord {
   error: string | null;
   mergeStatus: MergeStatus;
   mergeDetail: string;
+  mergePreparation: MergePreparation | null;
   mergedAt: string | null;
   mergeCommit: string | null;
   transitions: DispatchTransition[];
@@ -575,14 +613,6 @@ export type BacklogSmithRPC = {
         params: { content: string };
         response: ApplicationSnapshot;
       };
-      setTaskStatus: {
-        params: { id: string; status: TaskStatus };
-        response: ApplicationSnapshot;
-      };
-      deleteTask: {
-        params: { id: string };
-        response: ApplicationSnapshot;
-      };
       replan: {
         params: Record<string, never>;
         response: ApplicationSnapshot;
@@ -597,8 +627,17 @@ export type BacklogSmithRPC = {
         };
         response: ApplicationSnapshot;
       };
+      listExecutionModels: {
+        params: Record<string, never>;
+        response: ExecutionModelOption[];
+      };
       startDispatch: {
-        params: { planId: string; packageId: string };
+        params: {
+          planId: string;
+          packageId: string;
+          model: string;
+          reasoningEffort: string;
+        };
         response: ApplicationSnapshot;
       };
       cancelDispatch: {
@@ -610,6 +649,14 @@ export type BacklogSmithRPC = {
         response: ApplicationSnapshot;
       };
       acceptDispatchReview: {
+        params: { dispatchId: string };
+        response: ApplicationSnapshot;
+      };
+      acceptAndMergeDispatch: {
+        params: { dispatchId: string };
+        response: ApplicationSnapshot;
+      };
+      resolveDispatchConflicts: {
         params: { dispatchId: string };
         response: ApplicationSnapshot;
       };

@@ -3,7 +3,7 @@ import type {
   ApplicationSnapshot,
   BacklogSmithRPC,
   ConfirmationRequest,
-  TaskStatus,
+  ExecutionModelOption,
   ValidationSnapshot,
 } from "../shared/rpc";
 
@@ -51,9 +51,6 @@ export const desktopApi = {
   openProject: (path: string) => requests().openProject({ path }),
   selectWorktree: (worktreeId: string) => requests().selectWorktree({ worktreeId }),
   createTask: (content: string) => requests().createTask({ content }),
-  setTaskStatus: (id: string, status: TaskStatus) =>
-    requests().setTaskStatus({ id, status }),
-  deleteTask: (id: string) => requests().deleteTask({ id }),
   replan: () => requests().replan({}),
   updatePlanItem: (params: {
     acceptanceCriteria: string[];
@@ -62,14 +59,24 @@ export const desktopApi = {
     planItemId: string;
     prompt: string;
   }) => requests().updatePlanItem(params),
-  startDispatch: (planId: string, packageId: string) =>
-    requests().startDispatch({ planId, packageId }),
+  listExecutionModels: (): Promise<ExecutionModelOption[]> =>
+    requests().listExecutionModels({}),
+  startDispatch: (
+    planId: string,
+    packageId: string,
+    model: string,
+    reasoningEffort: string,
+  ) => requests().startDispatch({ planId, packageId, model, reasoningEffort }),
   cancelDispatch: (dispatchId: string) =>
     requests().cancelDispatch({ dispatchId }),
   reviewDispatch: (dispatchId: string) =>
     requests().reviewDispatch({ dispatchId }),
   acceptDispatchReview: (dispatchId: string) =>
     requests().acceptDispatchReview({ dispatchId }),
+  acceptAndMergeDispatch: (dispatchId: string) =>
+    requests().acceptAndMergeDispatch({ dispatchId }),
+  resolveDispatchConflicts: (dispatchId: string) =>
+    requests().resolveDispatchConflicts({ dispatchId }),
   requestDispatchChanges: (dispatchId: string, content: string) =>
     requests().requestDispatchChanges({ dispatchId, content }),
   setDispatchCriterionVerification: (

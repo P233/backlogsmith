@@ -1,5 +1,9 @@
 import { z } from "zod";
-import type { ApplicationSnapshot, DispatchRecord } from "../shared/rpc";
+import type {
+  ApplicationSnapshot,
+  DispatchRecord,
+  ExecutionModelOption,
+} from "../shared/rpc";
 import type { AppStore } from "./app-store";
 import type { ConsultationService } from "./consultation-service";
 import type { DispatchService } from "./dispatch-service";
@@ -97,20 +101,6 @@ export class ApplicationService {
     return this.getSnapshot();
   }
 
-  async setTaskStatus(input: unknown): Promise<ApplicationSnapshot> {
-    const registered = await this.requireSelection();
-    this.tasks.setStatus(registered, input);
-    this.planning.request(registered);
-    return this.getSnapshot();
-  }
-
-  async deleteTask(input: unknown): Promise<ApplicationSnapshot> {
-    const registered = await this.requireSelection();
-    this.tasks.delete(registered, input);
-    this.planning.request(registered);
-    return this.getSnapshot();
-  }
-
   async replan(): Promise<ApplicationSnapshot> {
     this.planning.request(await this.requireSelection());
     return this.getSnapshot();
@@ -125,6 +115,10 @@ export class ApplicationService {
   async startDispatch(input: unknown): Promise<ApplicationSnapshot> {
     await this.dispatch.start(await this.requireSelection(), input);
     return this.getSnapshot();
+  }
+
+  async listExecutionModels(): Promise<ExecutionModelOption[]> {
+    return await this.dispatch.listExecutionModels();
   }
 
   async cancelDispatch(input: unknown): Promise<ApplicationSnapshot> {
@@ -142,6 +136,20 @@ export class ApplicationService {
   async acceptDispatchReview(input: unknown): Promise<ApplicationSnapshot> {
     const { dispatch } = await this.requireSelectedDispatch(input);
     await this.dispatch.acceptReview({ dispatchId: dispatch.id });
+    return this.getSnapshot();
+  }
+
+  async acceptAndMergeDispatch(input: unknown): Promise<ApplicationSnapshot> {
+    const { dispatch, registered } = await this.requireSelectedDispatch(input);
+    await this.dispatch.acceptAndMerge({ dispatchId: dispatch.id });
+    await this.refreshAfterSuccessfulMerge(dispatch, registered);
+    return this.getSnapshot();
+  }
+
+  async resolveDispatchConflicts(input: unknown): Promise<ApplicationSnapshot> {
+    const { dispatch } = await this.requireSelectedDispatch(input);
+    this.consultations.assertPackageMutationAllowed(dispatch.id);
+    await this.dispatch.resolveConflicts({ dispatchId: dispatch.id });
     return this.getSnapshot();
   }
 
@@ -181,13 +189,23 @@ export class ApplicationService {
   async mergeDispatch(input: unknown): Promise<ApplicationSnapshot> {
     const { dispatch, registered } = await this.requireSelectedDispatch(input);
     await this.dispatch.merge({ dispatchId: dispatch.id });
+    await this.refreshAfterSuccessfulMerge(dispatch, registered);
+    return this.getSnapshot();
+  }
+
+  private async refreshAfterSuccessfulMerge(
+    dispatch: DispatchRecord,
+    registered: RegisteredProject,
+  ): Promise<void> {
+    if (!this.store.getDispatch(dispatch.id)?.mergedAt) {
+      return;
+    }
     const refreshed = await this.registry.resolve(registered.selected.worktreeId);
     this.select(refreshed);
     const refreshedBase = dispatch.baseWorktreeId === refreshed.selected.worktreeId
       ? refreshed
       : await this.registry.resolve(dispatch.baseWorktreeId);
     this.planning.request(refreshedBase);
-    return this.getSnapshot();
   }
 
   async getCodexThreadId(input: unknown): Promise<string> {

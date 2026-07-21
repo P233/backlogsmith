@@ -4,7 +4,7 @@ import type { DispatchRecord } from "../src/shared/rpc";
 
 function dispatch(): DispatchRecord {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: "d4978442-f4bd-43ad-8db2-69784a84990f",
     providerId: "codex",
     repositoryId: "94bed121-3498-477e-bfa2-6842da2dd459",
@@ -34,6 +34,7 @@ function dispatch(): DispatchRecord {
     threadPresentationRevision: null,
     turnId: "implementation-turn",
     model: "implementation-model",
+    reasoningEffort: "medium",
     status: "completed",
     agentOutcome: "succeeded",
     finalResponse: "Implemented recovery.",
@@ -44,6 +45,7 @@ function dispatch(): DispatchRecord {
     error: null,
     mergeStatus: "unavailable",
     mergeDetail: "Independent acceptance review is starting",
+    mergePreparation: null,
     mergedAt: null,
     mergeCommit: null,
     transitions: [],

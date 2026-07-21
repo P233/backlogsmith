@@ -21,20 +21,25 @@ import {
 } from "../shared/rpc";
 import { currentDispatchActivity } from "./dispatch-activity";
 import { AppIcon } from "./AppIcon";
-import type { PackageViewModel } from "./package-view-model";
+import {
+  isDispatchRevisionRetryable,
+  type PackageViewModel,
+} from "./package-view-model";
 
 interface PlanViewProps {
   busy: boolean;
   busyOpenDispatchId: string | null;
   busyPackageId: string | null;
+  busyRevisionDispatchId: string | null;
   inspectedPackageLogicalId: string | null;
   onCancel: (dispatch: DispatchRecord) => Promise<void>;
-  onDispatch: (workPackage: WorkPackage) => Promise<void>;
+  onDispatch: (workPackage: WorkPackage) => void;
   onInspect: (workPackage: WorkPackage) => void;
   onMerge: (dispatch: DispatchRecord) => Promise<void>;
   onOpenCodex: (dispatch: DispatchRecord) => Promise<void>;
   onOpenWorktree: (dispatch: DispatchRecord) => Promise<void>;
   onReplan: () => Promise<void>;
+  onRetryRevision: (dispatch: DispatchRecord) => Promise<void>;
   onReview: (dispatch: DispatchRecord) => void;
   packageRows: PackageViewModel[];
   plan: PlanRecord;
@@ -45,6 +50,7 @@ export const PlanView = memo(function PlanView({
   busy,
   busyOpenDispatchId,
   busyPackageId,
+  busyRevisionDispatchId,
   inspectedPackageLogicalId,
   onCancel,
   onDispatch,
@@ -53,6 +59,7 @@ export const PlanView = memo(function PlanView({
   onOpenCodex,
   onOpenWorktree,
   onReplan,
+  onRetryRevision,
   onReview,
   packageRows,
   plan,
@@ -164,7 +171,7 @@ export const PlanView = memo(function PlanView({
               : "Replan"}
           </button>
           <div className="bs-plan__metrics" aria-label="Plan summary">
-            <span><strong>{plan.packages.length}</strong> packages</span>
+            <span><strong>{packageRows.length}</strong> open</span>
             {planStats.active > 0 ? (
               <span data-status="running"><strong>{planStats.active}</strong> active</span>
             ) : null}
@@ -195,7 +202,9 @@ export const PlanView = memo(function PlanView({
         inert={planningActive}
         aria-busy={planningActive}
       >
-        {packageRows.map(({
+        {packageRows.length === 0 ? (
+          <p className="bs-package-list__empty">All packages in this plan are complete.</p>
+        ) : packageRows.map(({
           dependenciesReady,
           dispatch,
           displayState,
@@ -207,33 +216,42 @@ export const PlanView = memo(function PlanView({
             dispatch?.status === "cancelling";
           const currentActivity = dispatch ? currentDispatchActivity(dispatch) : null;
           const retryable = dispatch ? isDispatchRetryable(dispatch) : false;
+          const revisionRetryable = dispatch
+            ? isDispatchRevisionRetryable(dispatch)
+            : false;
           const readyToMerge = dispatch?.mergeStatus === "ready";
           const reviewAvailable = active || Boolean(dispatch?.threadId);
-          const alreadyDispatched = dispatch && !retryable;
+          const alreadyDispatched = dispatch && !retryable && !revisionRetryable;
           const inspected = inspectedPackageLogicalId === workPackage.logicalId;
           const dependencyTitles = workPackage.dependsOn.map(
             (id) => packageTitleById.get(id) ?? id,
           );
           const dispatchLabel = busyPackageId === workPackage.id
             ? "Creating worktree…"
-            : !dispatch
-              ? "Dispatch"
-              : retryable
-                ? "Retry"
-                : dispatch.mergedAt
-                  ? "Merged"
-                  : readyToMerge
-                    ? "Merge"
-                    : "Dispatched";
+            : dispatch && busyRevisionDispatchId === dispatch.id
+              ? "Retrying revision…"
+              : !dispatch
+                ? "Dispatch"
+                : revisionRetryable
+                  ? "Retry revision"
+                  : retryable
+                    ? "Retry"
+                    : dispatch.mergedAt
+                      ? "Merged"
+                      : readyToMerge
+                        ? "Merge"
+                        : "Dispatched";
           const primaryActionIcon = !dispatch
             ? Rocket01Icon
-            : retryable
+            : revisionRetryable
               ? RefreshIcon
-              : dispatch.mergedAt
-                ? CheckmarkCircle02Icon
-                : readyToMerge
-                  ? GitMergeIcon
-                  : CheckmarkCircle02Icon;
+              : retryable
+                ? RefreshIcon
+                : dispatch.mergedAt
+                  ? CheckmarkCircle02Icon
+                  : readyToMerge
+                    ? GitMergeIcon
+                    : CheckmarkCircle02Icon;
 
           return (
             <article
@@ -272,6 +290,11 @@ export const PlanView = memo(function PlanView({
                   )}
                   {dispatch ? (
                     <span title={dispatch.worktreePath}>{dispatch.branch}</span>
+                  ) : null}
+                  {dispatch?.model ? (
+                    <span title={`${dispatch.model} · ${dispatch.reasoningEffort ?? "default effort"}`}>
+                      {dispatch.model} · {dispatch.reasoningEffort ?? "default effort"}
+                    </span>
                   ) : null}
                 </div>
                 {dispatch ? (
@@ -344,15 +367,22 @@ export const PlanView = memo(function PlanView({
                     disabled={
                       busy ||
                       active ||
-                      (Boolean(alreadyDispatched) && !readyToMerge) ||
-                      !dependenciesReady ||
-                      plan.repositoryDirty
+                      (
+                        !revisionRetryable &&
+                        (
+                          (Boolean(alreadyDispatched) && !readyToMerge) ||
+                          !dependenciesReady ||
+                          plan.repositoryDirty
+                        )
+                      )
                     }
                     onClick={() => {
                       if (dispatch && readyToMerge) {
                         void onMerge(dispatch);
+                      } else if (dispatch && revisionRetryable) {
+                        void onRetryRevision(dispatch);
                       } else {
-                        void onDispatch(workPackage);
+                        onDispatch(workPackage);
                       }
                     }}
                   >

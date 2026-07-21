@@ -69,7 +69,7 @@ const secondResponse: ConsultationResponse = {
 
 function dispatch(status: DispatchRecord["status"] = "completed"): DispatchRecord {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: "48f60b2f-0535-49aa-805d-171e9863be27",
     providerId: "codex",
     repositoryId,
@@ -94,6 +94,7 @@ function dispatch(status: DispatchRecord["status"] = "completed"): DispatchRecor
     threadPresentationRevision: null,
     turnId: null,
     model: "test-model",
+    reasoningEffort: "medium",
     status,
     agentOutcome: status === "completed" ? "succeeded" : null,
     finalResponse: null,
@@ -104,6 +105,7 @@ function dispatch(status: DispatchRecord["status"] = "completed"): DispatchRecor
     error: null,
     mergeStatus: "unavailable",
     mergeDetail: "Awaiting review",
+    mergePreparation: null,
     mergedAt: null,
     mergeCommit: null,
     transitions: [],

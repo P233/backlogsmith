@@ -17,10 +17,72 @@ export interface PackageViewModel {
   workPackage: WorkPackage;
 }
 
+type CompletedDispatchCandidate = Pick<
+  DispatchRecord,
+  "baseWorktreeId" | "id" | "mergedAt" | "packageLogicalId"
+>;
+
+export function buildCompletedPackageDispatches<T extends CompletedDispatchCandidate>(
+  dispatches: readonly T[],
+  baseWorktreeId: string | null,
+): Array<T & { mergedAt: string }> {
+  if (!baseWorktreeId) {
+    return [];
+  }
+  const completed = dispatches
+    .filter((dispatch): dispatch is T & { mergedAt: string } =>
+      dispatch.baseWorktreeId === baseWorktreeId && dispatch.mergedAt !== null
+    )
+    .sort((left, right) =>
+      right.mergedAt.localeCompare(left.mergedAt) || right.id.localeCompare(left.id)
+    );
+  const latestByPackage = new Map<string, T & { mergedAt: string }>();
+  for (const dispatch of completed) {
+    if (!latestByPackage.has(dispatch.packageLogicalId)) {
+      latestByPackage.set(dispatch.packageLogicalId, dispatch);
+    }
+  }
+  return [...latestByPackage.values()];
+}
+
+export function isDispatchUnmerged(
+  dispatch: Pick<DispatchRecord, "mergedAt"> | undefined,
+): boolean {
+  return dispatch === undefined || dispatch.mergedAt === null;
+}
+
+export function isDispatchRevisionRetryable(
+  dispatch: Pick<
+    DispatchRecord,
+    | "mergeCommit"
+    | "mergedAt"
+    | "pendingFeedback"
+    | "review"
+    | "status"
+    | "threadId"
+    | "turnId"
+  >,
+): boolean {
+  return dispatch.threadId !== null &&
+    dispatch.turnId !== null &&
+    dispatch.mergeCommit === null &&
+    dispatch.mergedAt === null &&
+    dispatch.pendingFeedback.length > 0 &&
+    dispatch.review?.status !== "accepted" &&
+    dispatch.review?.status !== "running" &&
+    (
+      dispatch.status === "completed" ||
+      dispatch.status === "blocked" ||
+      dispatch.status === "failed" ||
+      dispatch.status === "cancelled" ||
+      dispatch.status === "interrupted"
+    );
+}
+
 export function getPackageDisplayState(
   dispatch: Pick<
     DispatchRecord,
-    "mergeStatus" | "mergedAt" | "review" | "status"
+    "mergePreparation" | "mergeStatus" | "mergedAt" | "review" | "status"
   > | undefined,
   dependenciesReady: boolean,
 ): PackageViewModel["displayState"] {
@@ -31,6 +93,12 @@ export function getPackageDisplayState(
   }
   if (dispatch.mergedAt) {
     return { label: "Merged", tone: "pass" };
+  }
+  if (
+    dispatch.mergeStatus === "blocked" &&
+    dispatch.mergePreparation?.conflicts.length
+  ) {
+    return { label: "Merge conflict", tone: "fail" };
   }
   if (dispatch.mergeStatus === "ready") {
     return { label: "Ready to merge", tone: "ready" };

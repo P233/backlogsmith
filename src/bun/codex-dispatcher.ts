@@ -3,6 +3,7 @@ import { basename, isAbsolute, normalize, relative } from "node:path";
 import type {
   DispatchFeedback,
   DispatchRecord,
+  ExecutionModelOption,
   PlanRecord,
   WorkPackage,
   WorktreeContext,
@@ -409,13 +410,14 @@ type WorkspaceTurnClient = Pick<
   | "appendReadableReportTurn"
   | "interruptWorkspaceTurn"
 > & Partial<Pick<CodexAppServerClient, "prepareWorkspaceTurn">>;
+type ModelCatalogClient = Partial<Pick<CodexAppServerClient, "listExecutionModels">>;
 
 export class CodexDispatcher implements DispatchExecutor {
   readonly providerId = "codex";
   private shuttingDown = false;
 
   constructor(
-    private readonly client: WorkspaceTurnClient,
+    private readonly client: WorkspaceTurnClient & ModelCatalogClient,
     private readonly resolveCodex: typeof resolveCodexCli = resolveCodexCli,
   ) {}
 
@@ -423,12 +425,27 @@ export class CodexDispatcher implements DispatchExecutor {
     this.shuttingDown = true;
   }
 
-  async prepare(): Promise<void> {
+  async listModels(): Promise<ExecutionModelOption[]> {
+    if (this.shuttingDown) {
+      throw new Error("The Codex dispatcher is shutting down");
+    }
+    if (!this.client.listExecutionModels) {
+      throw new Error("This Codex App Server does not expose its model catalog");
+    }
+    const codex = await this.resolveCodex();
+    return await this.client.listExecutionModels(codex.command);
+  }
+
+  async prepare(model: string, reasoningEffort: string): Promise<void> {
     if (this.shuttingDown) {
       throw new Error("The Codex dispatcher is shutting down");
     }
     const codex = await this.resolveCodex();
-    await this.client.prepareWorkspaceTurn?.(codex.command);
+    await this.client.prepareWorkspaceTurn?.(
+      codex.command,
+      model,
+      reasoningEffort,
+    );
   }
 
   async start(input: DispatchExecutorInput): Promise<DispatchExecution> {
@@ -444,6 +461,8 @@ export class CodexDispatcher implements DispatchExecutor {
       execution = await this.client.startWorkspaceTurn(
         codex.command,
         input.project.root,
+        input.model,
+        input.reasoningEffort,
         buildPrompt(input.project, input.plan, input.workPackage),
         DISPATCH_OUTPUT_SCHEMA,
         (event) => {
@@ -476,6 +495,9 @@ export class CodexDispatcher implements DispatchExecutor {
     if (!input.dispatch.threadId) {
       throw new Error("The package does not have a Codex thread to continue");
     }
+    if (!input.dispatch.model) {
+      throw new Error("The package does not have an execution model to continue");
+    }
     const codex = await this.resolveCodex();
     if (this.shuttingDown) {
       throw new Error("The Codex dispatcher is shutting down");
@@ -486,6 +508,8 @@ export class CodexDispatcher implements DispatchExecutor {
         codex.command,
         input.dispatch.threadId,
         input.dispatch.worktreePath,
+        input.dispatch.model,
+        input.dispatch.reasoningEffort,
         buildRevisionPrompt(input.dispatch, input.feedback),
         DISPATCH_OUTPUT_SCHEMA,
         (event) => {
@@ -518,6 +542,9 @@ export class CodexDispatcher implements DispatchExecutor {
     if (!dispatch.threadId) {
       throw new Error("The package does not have a Codex thread to present");
     }
+    if (!dispatch.model) {
+      throw new Error("The package does not have an execution model to present");
+    }
     const codex = await this.resolveCodex();
     if (this.shuttingDown) {
       throw new Error("The Codex dispatcher is shutting down");
@@ -526,6 +553,8 @@ export class CodexDispatcher implements DispatchExecutor {
       codex.command,
       dispatch.threadId,
       dispatch.worktreePath,
+      dispatch.model,
+      dispatch.reasoningEffort,
       buildReadableReport(dispatch),
     );
   }

@@ -24,13 +24,17 @@ describe("createConfirmationDialog", () => {
 
   test("maps every supported action to two explicit choices", () => {
     const requests = [
-      { action: "delete-task", subject: "Remove obsolete task" },
       { action: "cancel-dispatch", subject: "Improve dispatch confirmation" },
       { action: "merge-dispatch", subject: "Improve dispatch confirmation" },
       {
         action: "accept-review",
         subject: "Improve dispatch confirmation",
         unresolvedGaps: true,
+      },
+      {
+        action: "accept-and-merge",
+        subject: "Improve dispatch confirmation",
+        unresolvedGaps: false,
       },
     ] as const;
 

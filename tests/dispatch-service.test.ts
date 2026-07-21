@@ -167,13 +167,18 @@ const plan: PlanRecord = {
   createdAt: "2026-07-15T14:00:00.000Z",
 };
 
+const DISPATCH_SELECTION = {
+  model: "test-model",
+  reasoningEffort: "medium",
+} as const;
+
 function storedDispatch(
   workPackage: WorkPackage,
   status: DispatchRecord["status"],
   overrides: Partial<DispatchRecord> = {},
 ): DispatchRecord {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: crypto.randomUUID(),
     providerId: "test-agent",
     repositoryId,
@@ -198,6 +203,7 @@ function storedDispatch(
     threadPresentationRevision: null,
     turnId: null,
     model: null,
+    reasoningEffort: null,
     status,
     agentOutcome: null,
     finalResponse: null,
@@ -208,6 +214,7 @@ function storedDispatch(
     error: status === "failed" ? "Fixture failure" : null,
     mergeStatus: "unavailable",
     mergeDetail: "Fixture dispatch",
+    mergePreparation: null,
     mergedAt: null,
     mergeCommit: null,
     transitions: [],
@@ -247,7 +254,7 @@ function createService(
   executor: DispatchExecutor,
   currentContext = context,
   beforeCreate: (() => Promise<void>) | null = null,
-  finalizeResult: { status: "ready" | "blocked"; detail: string } = {
+  finalizeResult: Awaited<ReturnType<DispatchWorktreeManager["finalize"]>> = {
     status: "ready",
     detail: "Ready to merge",
   },
@@ -271,10 +278,24 @@ function createService(
   let finalizeCalls = 0;
   let createCalls = 0;
   let mergeCalls = 0;
+  let beginConflictResolutionCalls = 0;
+  let restoreConflictResolutionCalls = 0;
   let discardCalls = 0;
   let cleanupCalls = 0;
   let hasReviewableChanges = true;
+  let hasUnresolvedConflicts = false;
   let reviewFingerprint = "review-fingerprint";
+  let prepareMergeResult: Awaited<ReturnType<DispatchWorktreeManager["prepareMerge"]>> = {
+    status: "ready",
+    detail: "Ready to merge",
+    preparation: {
+      baseHead: "abc123",
+      packageHead: "def456",
+      mergeBase: "abc123",
+      conflicts: [],
+      truncated: false,
+    },
+  };
   let cleanupImplementation: (dispatch: DispatchRecord) => Promise<void> =
     async () => undefined;
   let mergeImplementation: (dispatch: DispatchRecord) => Promise<string> =
@@ -328,7 +349,15 @@ function createService(
       await cleanupImplementation(dispatch);
     },
     evaluate: async () => ({ status: "ready", detail: "Ready to merge" }),
+    prepareMerge: async () => prepareMergeResult,
     hasReviewableChanges: async () => hasReviewableChanges,
+    hasUnresolvedConflicts: async () => hasUnresolvedConflicts,
+    beginConflictResolution: async () => {
+      beginConflictResolutionCalls += 1;
+    },
+    restoreConflictResolution: async () => {
+      restoreConflictResolutionCalls += 1;
+    },
     finalize: async (_dispatch, _commitMessage, expectedFingerprint) => {
       expect(expectedFingerprint).toBe(reviewFingerprint);
       finalizeCalls += 1;
@@ -353,8 +382,13 @@ function createService(
     getDiscardCalls: () => discardCalls,
     getFinalizeCalls: () => finalizeCalls,
     getMergeCalls: () => mergeCalls,
+    getBeginConflictResolutionCalls: () => beginConflictResolutionCalls,
+    getRestoreConflictResolutionCalls: () => restoreConflictResolutionCalls,
     setHasReviewableChanges: (value: boolean) => {
       hasReviewableChanges = value;
+    },
+    setHasUnresolvedConflicts: (value: boolean) => {
+      hasUnresolvedConflicts = value;
     },
     setReviewFingerprint: (value: string) => {
       reviewFingerprint = value;
@@ -368,6 +402,11 @@ function createService(
       implementation: (dispatch: DispatchRecord) => Promise<string>,
     ) => {
       mergeImplementation = implementation;
+    },
+    setPrepareMergeResult: (
+      result: Awaited<ReturnType<DispatchWorktreeManager["prepareMerge"]>>,
+    ) => {
+      prepareMergeResult = result;
     },
   };
 }
@@ -501,7 +540,7 @@ describe("DispatchService", () => {
       });
     });
 
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewFailed;
     while (service.isActive()) {
       await Bun.sleep(1);
@@ -526,6 +565,8 @@ describe("DispatchService", () => {
       start: async (input): Promise<DispatchExecution> => {
         receivedRoot = input.project.root;
         expect(input.workPackage.id).toBe("recovery");
+        expect(input.model).toBe(DISPATCH_SELECTION.model);
+        expect(input.reasoningEffort).toBe(DISPATCH_SELECTION.reasoningEffort);
         reportActivity = input.onActivity;
         input.onActivity({
           at: "2026-07-15T14:31:00.000Z",
@@ -552,13 +593,15 @@ describe("DispatchService", () => {
       });
     });
 
-    const snapshot = await service.start(registered, { planId, packageId: "recovery" });
+    const snapshot = await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     expect(receivedRoot).toBe("/managed/recovery");
     expect(snapshot.dispatches[0]).toMatchObject({
       id: firstDispatchId,
       baseWorktreeId,
       worktreeId: managedAId,
       branch: "backlogsmith/recovery",
+      model: DISPATCH_SELECTION.model,
+      reasoningEffort: DISPATCH_SELECTION.reasoningEffort,
       status: "running",
       activity: [{
         id: "turn-1:command-1",
@@ -619,6 +662,300 @@ describe("DispatchService", () => {
     store.close();
   });
 
+  test("accepts and merges a reviewed package in one base-locked operation", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("The executor is not used");
+      },
+    };
+    const { service, store, getFinalizeCalls, getMergeCalls } = createService(executor);
+    store.recordDispatch(storedDispatch(plan.packages[0]!, "completed", {
+      id: firstDispatchId,
+      agentOutcome: "succeeded",
+      review: {
+        ...acceptedReview(),
+        status: "completed",
+        acceptedAt: null,
+        acceptedWorktreeFingerprint: null,
+      },
+    }));
+
+    await service.acceptAndMerge({ dispatchId: firstDispatchId });
+
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      mergeStatus: "merged",
+      mergeCommit: "merge123",
+      review: { status: "accepted" },
+    });
+    expect(getFinalizeCalls()).toBe(1);
+    expect(getMergeCalls()).toBe(1);
+    store.close();
+  });
+
+  test("accepts a reviewed package but preserves a conflict preview instead of merging", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("The executor is not used");
+      },
+    };
+    const conflictPreparation = {
+      baseHead: "abc123",
+      packageHead: "def456",
+      mergeBase: "abc123",
+      conflicts: [{
+        path: "src/feature.ts",
+        kind: "Both modified",
+        baseDiff: "base diff",
+        packageDiff: "package diff",
+        conflictDiff: "combined diff",
+      }],
+      truncated: false,
+    };
+    const { service, store, getMergeCalls } = createService(
+      executor,
+      context,
+      null,
+      {
+        status: "blocked",
+        detail: "Merge conflict in 1 file; inspect the conflict preview",
+        acceptedWorktreeFingerprint: "review-fingerprint",
+        preparation: conflictPreparation,
+      },
+    );
+    store.recordDispatch(storedDispatch(plan.packages[0]!, "completed", {
+      id: firstDispatchId,
+      agentOutcome: "succeeded",
+      review: {
+        ...acceptedReview(),
+        status: "completed",
+        acceptedAt: null,
+        acceptedWorktreeFingerprint: null,
+      },
+    }));
+
+    await service.acceptAndMerge({ dispatchId: firstDispatchId });
+
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      mergeStatus: "blocked",
+      mergePreparation: {
+        ...conflictPreparation,
+        checkedAt: "2026-07-15T15:00:00.000Z",
+      },
+      review: { status: "accepted" },
+    });
+    expect(getMergeCalls()).toBe(0);
+    store.close();
+  });
+
+  test("starts conflict resolution as a new revision and requires a fresh review", async () => {
+    let finish!: (response: DispatchCompletion) => void;
+    const completion = new Promise<DispatchCompletion>((resolve) => {
+      finish = resolve;
+    });
+    let revisionFeedback: string[] = [];
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("The initial executor is not used");
+      },
+      revise: async (input) => {
+        revisionFeedback = input.feedback.map((item) => item.content);
+        return {
+          threadId: "thread-1",
+          turnId: "turn-2",
+          model: "test-model",
+          completion,
+        };
+      },
+    };
+    const {
+      service,
+      store,
+      getBeginConflictResolutionCalls,
+      getRestoreConflictResolutionCalls,
+    } = createService(executor);
+    store.recordDispatch(storedDispatch(plan.packages[0]!, "completed", {
+      id: firstDispatchId,
+      threadId: "thread-1",
+      turnId: "turn-1",
+      agentOutcome: "succeeded",
+      review: acceptedReview(),
+      mergeStatus: "blocked",
+      mergeDetail: "Merge conflict in 1 file; inspect the conflict preview",
+      mergePreparation: {
+        baseHead: "abc123",
+        packageHead: "def456",
+        mergeBase: "abc123",
+        checkedAt: "2026-07-15T14:58:00.000Z",
+        conflicts: [{
+          path: "src/feature.ts",
+          kind: "Both modified",
+          baseDiff: "base diff",
+          packageDiff: "package diff",
+          conflictDiff: "combined diff",
+        }],
+        truncated: false,
+      },
+    }));
+
+    await service.resolveConflicts({ dispatchId: firstDispatchId });
+
+    expect(getBeginConflictResolutionCalls()).toBe(1);
+    expect(getRestoreConflictResolutionCalls()).toBe(0);
+    expect(revisionFeedback[0]).toContain("Resolve this package against base");
+    expect(revisionFeedback[0]).toContain("src/feature.ts");
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 2,
+      repositoryHead: "abc123",
+      status: "running",
+      review: null,
+      mergeStatus: "unavailable",
+      mergePreparation: null,
+      revisions: [{ review: { status: "accepted" } }],
+    });
+
+    const reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const current = store.getDispatch(firstDispatchId);
+        if (current?.revisionNumber === 2 && current.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    finish(succeeded("Resolved the merge conflicts."));
+    await reviewed;
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 2,
+      review: { status: "completed", recommendation: "approve" },
+      mergeStatus: "unavailable",
+    });
+    store.close();
+  });
+
+  test("does not review a conflict revision while Git still has unmerged entries", async () => {
+    let finish!: (response: DispatchCompletion) => void;
+    const completion = new Promise<DispatchCompletion>((resolve) => {
+      finish = resolve;
+    });
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("The initial executor is not used");
+      },
+      revise: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-2",
+        model: "test-model",
+        completion,
+      }),
+    };
+    const { service, store, setHasUnresolvedConflicts } = createService(executor);
+    setHasUnresolvedConflicts(true);
+    store.recordDispatch(storedDispatch(plan.packages[0]!, "completed", {
+      id: firstDispatchId,
+      threadId: "thread-1",
+      agentOutcome: "succeeded",
+      review: acceptedReview(),
+      mergeStatus: "blocked",
+      mergeDetail: "Merge conflict in 1 file; inspect the conflict preview",
+      mergePreparation: {
+        baseHead: "abc123",
+        packageHead: "def456",
+        mergeBase: "abc123",
+        checkedAt: "2026-07-15T14:58:00.000Z",
+        conflicts: [{
+          path: "src/feature.ts",
+          kind: "Both modified",
+          baseDiff: "base diff",
+          packageDiff: "package diff",
+          conflictDiff: "combined diff",
+        }],
+        truncated: false,
+      },
+    }));
+
+    await service.resolveConflicts({ dispatchId: firstDispatchId });
+    const failed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.status === "failed") {
+          resolve();
+        }
+      });
+    });
+    finish(succeeded("Resolved the merge conflicts."));
+    await failed;
+
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "failed",
+      review: null,
+      error: "Codex reported success but Git still has unresolved merge conflicts",
+      pendingFeedback: [{
+        content: expect.stringContaining("Resolve this package against base"),
+      }],
+    });
+    store.close();
+  });
+
+  test("restores the accepted package when a conflict-resolution turn cannot start", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("The initial executor is not used");
+      },
+      revise: async () => {
+        throw new Error("Codex revision unavailable");
+      },
+    };
+    const {
+      service,
+      store,
+      getRestoreConflictResolutionCalls,
+    } = createService(executor);
+    const mergePreparation = {
+      baseHead: "abc123",
+      packageHead: "def456",
+      mergeBase: "abc123",
+      checkedAt: "2026-07-15T14:58:00.000Z",
+      conflicts: [{
+        path: "src/feature.ts",
+        kind: "Both modified",
+        baseDiff: "base diff",
+        packageDiff: "package diff",
+        conflictDiff: "combined diff",
+      }],
+      truncated: false,
+    };
+    store.recordDispatch(storedDispatch(plan.packages[0]!, "completed", {
+      id: firstDispatchId,
+      threadId: "thread-1",
+      agentOutcome: "succeeded",
+      review: acceptedReview(),
+      mergeStatus: "blocked",
+      mergeDetail: "Merge conflict in 1 file; inspect the conflict preview",
+      mergePreparation,
+    }));
+
+    await expect(
+      service.resolveConflicts({ dispatchId: firstDispatchId }),
+    ).rejects.toThrow("Codex revision unavailable");
+
+    expect(getRestoreConflictResolutionCalls()).toBe(1);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 1,
+      review: { status: "accepted" },
+      mergeStatus: "blocked",
+      mergePreparation,
+    });
+    store.close();
+  });
+
   test("rejects a reported success when the package worktree has no changes", async () => {
     let reviewStarts = 0;
     const executor: DispatchExecutor = {
@@ -661,7 +998,7 @@ describe("DispatchService", () => {
       });
     });
 
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await failed;
 
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
@@ -703,6 +1040,8 @@ describe("DispatchService", () => {
     let revisionInput:
       | {
           feedback: string[];
+          model: string | null;
+          reasoningEffort: string | null;
           revisionNumber: number;
           threadId: string | null;
           worktreePath: string;
@@ -720,6 +1059,8 @@ describe("DispatchService", () => {
       revise: async ({ dispatch, feedback }) => {
         revisionInput = {
           feedback: feedback.map((item) => item.content),
+          model: dispatch.model,
+          reasoningEffort: dispatch.reasoningEffort,
           revisionNumber: dispatch.revisionNumber,
           threadId: dispatch.threadId,
           worktreePath: dispatch.worktreePath,
@@ -742,7 +1083,7 @@ describe("DispatchService", () => {
       });
     });
 
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewed;
     reviewed = new Promise<void>((resolve) => {
       service.setListener(() => {
@@ -760,6 +1101,8 @@ describe("DispatchService", () => {
 
     expect(revisionInput).toEqual({
       feedback: ["Preserve the error message while retry is pending."],
+      model: DISPATCH_SELECTION.model,
+      reasoningEffort: DISPATCH_SELECTION.reasoningEffort,
       revisionNumber: 2,
       threadId: "thread-1",
       worktreePath: "/managed/recovery",
@@ -775,6 +1118,8 @@ describe("DispatchService", () => {
         number: 1,
         feedback: [],
         finalResponse: "Implemented the initial package.",
+        model: DISPATCH_SELECTION.model,
+        reasoningEffort: DISPATCH_SELECTION.reasoningEffort,
         review: { status: "completed" },
       }],
       threadId: "thread-1",
@@ -846,7 +1191,7 @@ describe("DispatchService", () => {
       },
     };
     const { service, store } = createService(executor);
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await service.requestChanges({
       dispatchId: firstDispatchId,
       content: "Also cover the retry-in-progress state.",
@@ -955,7 +1300,7 @@ describe("DispatchService", () => {
         }
       });
     });
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewRunning;
     expect(service.activeReviewCount()).toBe(1);
     await service.requestChanges({
@@ -1022,7 +1367,7 @@ describe("DispatchService", () => {
         }
       });
     });
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await initialReview;
 
     await expect(service.requestChanges({
@@ -1094,7 +1439,7 @@ describe("DispatchService", () => {
         }
       });
     });
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await initialReview;
 
     const failedRevision = new Promise<void>((resolve) => {
@@ -1165,7 +1510,7 @@ describe("DispatchService", () => {
       });
     });
 
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewed;
     setReviewFingerprint("changed-after-review");
     await service.acceptReview({ dispatchId: firstDispatchId });
@@ -1251,7 +1596,7 @@ describe("DispatchService", () => {
       });
     });
 
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewed;
     expect(store.getDispatch(firstDispatchId)?.review).toMatchObject({
       status: "completed",
@@ -1333,7 +1678,7 @@ describe("DispatchService", () => {
       });
     });
 
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewed;
     expect(store.getDispatch(firstDispatchId)?.review).toMatchObject({
       recommendation: "manual_review",
@@ -1410,7 +1755,7 @@ describe("DispatchService", () => {
         }
       });
     });
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewed;
     await service.acceptReview({ dispatchId: firstDispatchId });
 
@@ -1441,10 +1786,10 @@ describe("DispatchService", () => {
       }),
     };
     const { service, store } = createService(executor);
-    await service.start(registered, { planId, packageId: "recovery" });
-    await service.start(registered, { planId, packageId: "recovery-status" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery-status" });
     await expect(
-      service.start(registered, { planId, packageId: "recovery" }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" }),
     ).rejects.toThrow("already been dispatched");
     expect(store.listActiveDispatches()).toHaveLength(2);
     await service.prepareForShutdown(async () => {
@@ -1496,12 +1841,12 @@ describe("DispatchService", () => {
       createdAt: "2026-07-15T14:05:00.000Z",
     }, context, "revised-planning-thread");
 
-    const firstStart = service.start(registered, {
+    const firstStart = service.start(registered, { ...DISPATCH_SELECTION,
       planId,
       packageId: "recovery",
     });
     await firstCreateStartedPromise;
-    const secondResult = await service.start(registered, {
+    const secondResult = await service.start(registered, { ...DISPATCH_SELECTION,
       planId: revisedPlanId,
       packageId: "recovery",
     }).then(
@@ -1550,7 +1895,7 @@ describe("DispatchService", () => {
     ).toBeFalse();
     expect(store.listRepositoryDispatchLifecycle(repositoryId)).toHaveLength(101);
     await expect(
-      service.start(registered, { planId, packageId: target.id }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: target.id }),
     ).rejects.toThrow("already been dispatched");
     store.close();
   });
@@ -1581,7 +1926,7 @@ describe("DispatchService", () => {
         }
       });
     });
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await service.cancel({ dispatchId: firstDispatchId });
     await cancelled;
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
@@ -1622,7 +1967,7 @@ describe("DispatchService", () => {
       });
     });
 
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await expect(service.cancel({ dispatchId: firstDispatchId })).resolves.toBeUndefined();
     await cancelled;
     expect(store.getDispatch(firstDispatchId)?.status).toBe("cancelled");
@@ -1645,7 +1990,7 @@ describe("DispatchService", () => {
       workingTreeChanges: ["M src/main.ts"],
     });
     await expect(
-      service.start(registered, { planId, packageId: "recovery" }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" }),
     ).rejects.toThrow("repository context changed");
     expect(starts).toBe(0);
     expect(store.listRepositoryDispatches(repositoryId)).toEqual([]);
@@ -1673,7 +2018,7 @@ describe("DispatchService", () => {
     }, "/repo");
 
     await expect(
-      service.start(registered, { planId, packageId: "recovery" }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" }),
     ).rejects.toThrow("Inbox or base worktree changed");
     expect(starts).toBe(0);
     expect(store.listRepositoryDispatches(repositoryId)).toEqual([]);
@@ -1705,7 +2050,7 @@ describe("DispatchService", () => {
       });
     });
 
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await blocked;
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "blocked",
@@ -1743,7 +2088,7 @@ describe("DispatchService", () => {
       });
     });
 
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewed;
     await service.acceptReview({ dispatchId: firstDispatchId });
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
@@ -1751,7 +2096,7 @@ describe("DispatchService", () => {
       review: { status: "completed" },
     });
     await expect(
-      service.start(registered, { planId, packageId: "recovery" }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" }),
     ).rejects.toThrow("already been dispatched");
     await expect(
       service.acceptReview({ dispatchId: firstDispatchId }),
@@ -1786,7 +2131,7 @@ describe("DispatchService", () => {
     );
 
     const starting = service
-      .start(registered, { planId, packageId: "recovery" })
+      .start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" })
       .catch((error: unknown) => error);
     await createStarted;
     const shutdown = service.prepareForShutdown(async () => undefined);
@@ -1820,7 +2165,7 @@ describe("DispatchService", () => {
       getCleanupCalls,
     } = createService(executor);
     const starting = service
-      .start(registered, { planId, packageId: "recovery" })
+      .start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" })
       .catch((error: unknown) => error);
     await startCalled;
 
@@ -1845,7 +2190,9 @@ describe("DispatchService", () => {
     const executor: DispatchExecutor = {
       providerId: "test-agent",
       beginShutdown: () => undefined,
-      prepare: async () => {
+      prepare: async (model, reasoningEffort) => {
+        expect(model).toBe(DISPATCH_SELECTION.model);
+        expect(reasoningEffort).toBe(DISPATCH_SELECTION.reasoningEffort);
         throw new Error("Codex authentication is unavailable");
       },
       start: async () => {
@@ -1854,7 +2201,7 @@ describe("DispatchService", () => {
     };
     const { service, store, getCreateCalls } = createService(executor);
     await expect(
-      service.start(registered, { planId, packageId: "recovery" }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" }),
     ).rejects.toThrow("authentication is unavailable");
     expect(getCreateCalls()).toBe(0);
     expect(store.listRepositoryDispatches(repositoryId)).toEqual([]);
@@ -1876,7 +2223,7 @@ describe("DispatchService", () => {
       getDiscardCalls,
     } = createService(executor);
     await expect(
-      service.start(registered, { planId, packageId: "recovery" }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" }),
     ).rejects.toThrow("authentication is unavailable");
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "failed",
@@ -1907,7 +2254,7 @@ describe("DispatchService", () => {
     });
 
     await expect(
-      service.start(registered, { planId, packageId: "recovery" }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" }),
     ).rejects.toThrow("Git worktree is busy");
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "failed",
@@ -1948,7 +2295,7 @@ describe("DispatchService", () => {
       getDiscardCalls,
     } = createService(executor);
     await expect(
-      service.start(registered, { planId, packageId: "recovery" }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" }),
     ).resolves.toBeDefined();
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "starting",
@@ -1959,7 +2306,7 @@ describe("DispatchService", () => {
     expect(getCleanupCalls()).toBe(0);
     expect(getDiscardCalls()).toBe(0);
     await expect(
-      service.start(registered, { planId, packageId: "recovery" }),
+      service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" }),
     ).rejects.toThrow("already been dispatched");
     let releaseStop: () => void = () => {};
     const stopGate = new Promise<void>((resolve) => {
@@ -1997,7 +2344,7 @@ describe("DispatchService", () => {
       getCleanupCalls,
       setCleanupImplementation,
     } = createService(executor);
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     setCleanupImplementation(async () => {
       throw new Error("Git worktree is busy");
     });
@@ -2093,7 +2440,7 @@ describe("DispatchService", () => {
         }
       });
     });
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewed;
     await service.acceptReview({ dispatchId: firstDispatchId });
     await service.merge({ dispatchId: firstDispatchId });
@@ -2211,14 +2558,14 @@ describe("DispatchService", () => {
       });
 
     let reviewed = waitForReview(firstDispatchId);
-    await service.start(registered, { planId, packageId: "recovery" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
     await reviewed;
     await service.acceptReview({ dispatchId: firstDispatchId });
     await service.merge({ dispatchId: firstDispatchId });
     expect(store.listTasks(repositoryId)[0]?.status).toBe("inbox");
 
     reviewed = waitForReview(secondDispatchId);
-    await service.start(registered, { planId, packageId: "recovery-status" });
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery-status" });
     await reviewed;
     await service.acceptReview({ dispatchId: secondDispatchId });
     await service.merge({ dispatchId: secondDispatchId });

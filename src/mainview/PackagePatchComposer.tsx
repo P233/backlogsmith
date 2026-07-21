@@ -90,7 +90,7 @@ export function PackagePatchComposer({
               : revisionActive || reviewActive
                 ? "Queue changes"
                 : dispatch.pendingFeedback.length > 0 && !feedback.trim()
-                  ? "Apply queued changes"
+                  ? "Retry revision"
                   : "Request changes"}
           </button>
         </div>

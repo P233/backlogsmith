@@ -21,7 +21,7 @@ const foreignWorktreeId = "7953b805-cc27-4296-8071-a04eb7729de1";
 
 function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     id: dispatchId,
     providerId: "test-agent",
     repositoryId,
@@ -45,6 +45,7 @@ function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord
     threadPresentationRevision: null,
     turnId: "turn-selected",
     model: "test-model",
+    reasoningEffort: "medium",
     status: "failed",
     agentOutcome: null,
     finalResponse: null,
@@ -55,6 +56,7 @@ function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord
     error: "Fixture failure",
     mergeStatus: "unavailable",
     mergeDetail: "Fixture failure",
+    mergePreparation: null,
     mergedAt: null,
     mergeCommit: null,
     transitions: [],
@@ -185,6 +187,18 @@ describe("ApplicationService", () => {
     const dispatch = new DispatchService(store, {
       providerId: "test-agent",
       beginShutdown: () => undefined,
+      listModels: async () => [{
+        id: "test-model",
+        model: "test-model",
+        displayName: "Test model",
+        description: "Fixture execution model",
+        isDefault: true,
+        supportedReasoningEfforts: [{
+          reasoningEffort: "medium",
+          description: "Fixture effort",
+        }],
+        defaultReasoningEffort: "medium",
+      }],
       start: async () => {
         throw new Error("not used");
       },
@@ -200,7 +214,11 @@ describe("ApplicationService", () => {
       discard: async () => undefined,
       cleanupPersisted: async () => undefined,
       evaluate: async () => ({ status: "blocked", detail: "not used" }),
+      prepareMerge: async () => ({ status: "blocked", detail: "not used" }),
       hasReviewableChanges: async () => false,
+      hasUnresolvedConflicts: async () => false,
+      beginConflictResolution: async () => undefined,
+      restoreConflictResolution: async () => undefined,
       finalize: async () => ({ status: "blocked", detail: "not used" }),
       reviewFingerprint: async () => "not-used",
       merge: async () => {
@@ -236,6 +254,12 @@ describe("ApplicationService", () => {
       activeReviewCount: 0,
       activeConsultationCount: 0,
     });
+    await expect(application.listExecutionModels()).resolves.toEqual([
+      expect.objectContaining({
+        model: "test-model",
+        defaultReasoningEffort: "medium",
+      }),
+    ]);
     expect(await application.refreshProjects()).toMatchObject({
       discoveredProjects: [{ path: "/repo", name: "repo" }],
     });
@@ -381,6 +405,12 @@ describe("ApplicationService", () => {
         () => application.cancelDispatch({ dispatchId: candidateDispatchId }),
         () => application.reviewDispatch({ dispatchId: candidateDispatchId }),
         () => application.acceptDispatchReview({
+          dispatchId: candidateDispatchId,
+        }),
+        () => application.acceptAndMergeDispatch({
+          dispatchId: candidateDispatchId,
+        }),
+        () => application.resolveDispatchConflicts({
           dispatchId: candidateDispatchId,
         }),
         () => application.requestDispatchChanges({

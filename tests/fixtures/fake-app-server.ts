@@ -1,6 +1,9 @@
 import { JsonLineDecoder } from "../../src/bun/json-line-decoder";
 
 const decoder = new JsonLineDecoder();
+const ANALYSIS_MODEL = "gpt-5.3-codex-spark";
+const EXECUTION_MODEL = "gpt-5.6-sol";
+const EXECUTION_EFFORT = "high";
 let initialized = false;
 const accountType = process.argv.includes("--api-key") ? "apiKey" : "chatgpt";
 let threadMode: "consultation" | "planning" | "presentation" | "review" | "workspace" =
@@ -11,11 +14,13 @@ const slowReview = process.argv.includes("--slow-review");
 const delayedInitialize = process.argv.includes("--delayed-initialize");
 const completionOnTerminate = process.argv.includes("--completion-on-terminate");
 const delayedWorkspaceStart = process.argv.includes("--delayed-workspace-start");
+const rejectRepeatedModelList = process.argv.includes("--reject-repeated-model-list");
 const unconfirmedWorkspaceStart = process.argv.includes(
   "--unconfirmed-workspace-start",
 );
 let pendingWorkspaceTurn = false;
 let pendingReviewTurn = false;
+let modelListCount = 0;
 let workspaceTurnCount = 0;
 const recordedTurns = new Map<string, unknown[]>();
 
@@ -83,6 +88,53 @@ function handle(value: unknown): void {
     });
     return;
   }
+  if (message.method === "model/list" && message.id !== undefined) {
+    modelListCount += 1;
+    if (rejectRepeatedModelList && modelListCount > 1) {
+      send({ id: message.id, error: { code: -32000, message: "Repeated model list" } });
+      return;
+    }
+    const params = message.params as { includeHidden?: boolean };
+    if (params.includeHidden !== false) {
+      send({ id: message.id, error: { code: -32000, message: "Hidden models requested" } });
+      return;
+    }
+    send({
+      id: message.id,
+      result: {
+        data: [
+          {
+            id: EXECUTION_MODEL,
+            model: EXECUTION_MODEL,
+            displayName: "GPT-5.6 Sol",
+            description: "Flagship coding model",
+            hidden: false,
+            supportedReasoningEfforts: [
+              { reasoningEffort: "medium", description: "Balanced reasoning" },
+              { reasoningEffort: EXECUTION_EFFORT, description: "Deeper reasoning" },
+            ],
+            defaultReasoningEffort: "medium",
+            isDefault: true,
+          },
+          {
+            id: "gpt-5.6-terra",
+            model: "gpt-5.6-terra",
+            displayName: "GPT-5.6 Terra",
+            description: "Balanced coding model",
+            hidden: false,
+            supportedReasoningEfforts: [
+              { reasoningEffort: "low", description: "Faster reasoning" },
+              { reasoningEffort: "medium", description: "Balanced reasoning" },
+            ],
+            defaultReasoningEffort: "medium",
+            isDefault: false,
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    return;
+  }
   if (message.method === "thread/list" && message.id !== undefined) {
     const params = message.params as { archived?: boolean; cursor?: string | null };
     send({
@@ -142,7 +194,7 @@ function handle(value: unknown): void {
       params.developerInstructions.includes("never modify files or create commits");
     if (
       params.approvalPolicy !== "never" ||
-      params.model !== "gpt-5.3-codex-spark" ||
+      params.model !== (isWorkspace ? EXECUTION_MODEL : ANALYSIS_MODEL) ||
       (!isPlanning && !isReview && !isWorkspace && !isConsultation)
     ) {
       send({ id: message.id, error: { code: -32000, message: "Unsafe thread" } });
@@ -194,7 +246,11 @@ function handle(value: unknown): void {
       ) === true;
     if (
       !params.threadId ||
-      params.model !== "gpt-5.3-codex-spark" ||
+      params.model !== (
+        isWorkspaceResume || isPresentationResume || isWorkspaceRestore
+          ? EXECUTION_MODEL
+          : ANALYSIS_MODEL
+      ) ||
       params.cwd !== "/repo" ||
       params.approvalPolicy !== "never" ||
       (!isWorkspaceResume &&
@@ -238,6 +294,7 @@ function handle(value: unknown): void {
       clientUserMessageId?: string;
       input?: Array<{ text?: string }>;
       outputSchema?: unknown;
+      effort?: string;
       sandboxPolicy?: {
         excludeSlashTmp?: boolean;
         excludeTmpdirEnvVar?: boolean;
@@ -252,6 +309,13 @@ function handle(value: unknown): void {
     }
     if (threadMode === "workspace" && !params.input?.[0]?.text) {
       send({ id: message.id, error: { code: -32000, message: "Missing prompt" } });
+      return;
+    }
+    if (
+      (threadMode === "workspace" || threadMode === "presentation") &&
+      params.effort !== EXECUTION_EFFORT
+    ) {
+      send({ id: message.id, error: { code: -32000, message: "Wrong effort" } });
       return;
     }
     if (

@@ -367,34 +367,24 @@ export class AppStore {
         `SELECT id, repository_id, content, status, created_at, updated_at
          FROM tasks
          WHERE repository_id = ?
-         ORDER BY CASE status WHEN 'inbox' THEN 0 ELSE 1 END,
-                  created_at DESC,
-                  id DESC`,
+         ORDER BY created_at DESC, rowid DESC`,
       )
       .all(repositoryId)
       .map(mapTask);
   }
 
-  setTaskStatus(
+  completeTask(
     id: string,
     repositoryId: string,
-    status: TaskStatus,
     updatedAt: string,
   ): boolean {
     const result = this.database
       .query(
         `UPDATE tasks
-         SET status = $status, updated_at = $updatedAt
+         SET status = 'done', updated_at = $updatedAt
          WHERE id = $id AND repository_id = $repositoryId`,
       )
-      .run({ id, repositoryId, status, updatedAt });
-    return result.changes === 1;
-  }
-
-  deleteTask(id: string, repositoryId: string): boolean {
-    const result = this.database
-      .query("DELETE FROM tasks WHERE id = $id AND repository_id = $repositoryId")
-      .run({ id, repositoryId });
+      .run({ id, repositoryId, updatedAt });
     return result.changes === 1;
   }
 

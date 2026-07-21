@@ -97,7 +97,7 @@ describe("persisted record compatibility", () => {
 
     expect(dispatch.packageLogicalId).toBe(`legacy:${planId}:legacy-package`);
     expect(dispatch).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       revisionNumber: 1,
       revisionStartedAt: "2026-07-16T12:00:00.000Z",
       revisionFeedback: [],
@@ -105,6 +105,7 @@ describe("persisted record compatibility", () => {
       revisions: [],
       activity: [],
       threadPresentationRevision: null,
+      reasoningEffort: null,
       reviewRequired: false,
       review: null,
     });
@@ -177,8 +178,22 @@ describe("persisted record compatibility", () => {
         error: null,
       },
       error: null,
-      mergeStatus: "unavailable",
-      mergeDetail: "Independent review found gaps",
+      mergeStatus: "blocked",
+      mergeDetail: "Merge conflict in 1 file; inspect the conflict preview",
+      mergePreparation: {
+        baseHead: "abc123",
+        packageHead: "def456",
+        mergeBase: "abc123",
+        checkedAt: "2026-07-18T10:07:00.000Z",
+        conflicts: [{
+          path: "src/Row.tsx",
+          kind: "Both modified",
+          baseDiff: "base diff",
+          packageDiff: "package diff",
+          conflictDiff: "combined diff",
+        }],
+        truncated: false,
+      },
       mergedAt: null,
       mergeCommit: null,
       transitions: [],
@@ -193,6 +208,13 @@ describe("persisted record compatibility", () => {
         gapKind: "verification",
         manualVerification: null,
       }],
+    });
+    expect(dispatch).toMatchObject({
+      schemaVersion: 5,
+      reasoningEffort: null,
+      mergePreparation: {
+        conflicts: [{ path: "src/Row.tsx", kind: "Both modified" }],
+      },
     });
   });
 });

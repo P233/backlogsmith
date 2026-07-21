@@ -9,6 +9,8 @@ import type {
   DispatchReviewCriterion,
   DispatchStatus,
   DispatchTransition,
+  ExecutionModelOption,
+  MergePreparation,
   MergeStatus,
   PlanRecord,
   ReviewCriterionVerdict,
@@ -40,6 +42,8 @@ import { isPlanCurrent } from "./plan-eligibility";
 const startDispatchSchema = z.object({
   planId: z.string().uuid(),
   packageId: z.string().trim().min(1).max(64),
+  model: z.string().trim().min(1).max(256),
+  reasoningEffort: z.string().trim().min(1).max(64),
 });
 const dispatchMutationSchema = z.object({ dispatchId: z.string().uuid() });
 const ACTIVE_DISPATCH_STATUSES = new Set<DispatchStatus>([
@@ -60,6 +64,8 @@ const setCriterionVerificationSchema = dispatchMutationSchema.extend({
 );
 
 export interface DispatchExecutorInput {
+  model: string;
+  reasoningEffort: string;
   onActivity: (activity: DispatchActivityUpdate) => void;
   project: WorktreeContext;
   plan: PlanRecord;
@@ -98,7 +104,8 @@ export interface DispatchCompletion {
 export interface DispatchExecutor {
   readonly providerId: string;
   beginShutdown(): void;
-  prepare?(): Promise<void>;
+  listModels?(): Promise<ExecutionModelOption[]>;
+  prepare?(model: string, reasoningEffort: string): Promise<void>;
   start(input: DispatchExecutorInput): Promise<DispatchExecution>;
   revise?(input: DispatchRevisionExecutorInput): Promise<DispatchExecution>;
   prepareThreadForViewing?(dispatch: DispatchRecord): Promise<void>;
@@ -162,9 +169,22 @@ export interface DispatchWorktreeManager {
   ): Promise<void>;
   cleanupPersisted(dispatch: DispatchRecord): Promise<void>;
   evaluate(dispatch: DispatchRecord): Promise<{ detail: string; status: MergeStatus }>;
+  prepareMerge(dispatch: DispatchRecord): Promise<{
+    detail: string;
+    preparation?: Omit<MergePreparation, "checkedAt">;
+    status: MergeStatus;
+  }>;
   hasReviewableChanges(
     dispatch: Pick<DispatchRecord, "worktreeId">,
   ): Promise<boolean>;
+  hasUnresolvedConflicts(
+    dispatch: Pick<DispatchRecord, "worktreeId">,
+  ): Promise<boolean>;
+  beginConflictResolution(
+    dispatch: DispatchRecord,
+    preparation: MergePreparation,
+  ): Promise<void>;
+  restoreConflictResolution(dispatch: DispatchRecord, packageHead: string): Promise<void>;
   finalize(
     dispatch: DispatchRecord,
     commitMessage: string,
@@ -172,16 +192,22 @@ export interface DispatchWorktreeManager {
   ): Promise<{
     acceptedWorktreeFingerprint?: string;
     detail: string;
+    preparation?: Omit<MergePreparation, "checkedAt">;
     status: MergeStatus;
   }>;
   reviewFingerprint(dispatch: DispatchRecord): Promise<string>;
-  merge(dispatch: DispatchRecord): Promise<string>;
+  merge(dispatch: DispatchRecord, preparation?: MergePreparation): Promise<string>;
 }
 
 interface DispatchServiceDependencies {
   collectContext?: (project: WorktreeContext) => Promise<RepositoryContextSnapshot>;
   createId?: () => string;
   now?: () => Date;
+}
+
+interface RevisionStartOptions {
+  allowAcceptedReview?: boolean;
+  repositoryHead?: string;
 }
 
 function errorMessage(error: unknown): string {
@@ -238,6 +264,7 @@ export class DispatchService {
   private readonly activeObservers = new Set<Promise<void>>();
   private readonly activeMutations = new Set<Promise<void>>();
   private readonly activeMergesByBase = new Map<string, Promise<void>>();
+  private readonly activeConflictResolutions = new Map<string, Promise<void>>();
   private readonly activeReviewAcceptances = new Map<string, Promise<void>>();
   private readonly activeReviews = new Map<string, Promise<void>>();
   private readonly activeReviewStarts = new Map<string, Promise<void>>();
@@ -281,6 +308,16 @@ export class DispatchService {
       ...this.activeReviewStarts.keys(),
       ...this.activeReviews.keys(),
     ]).size;
+  }
+
+  async listExecutionModels(): Promise<ExecutionModelOption[]> {
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
+    if (!this.executor.listModels) {
+      throw new Error("The selected coding agent does not expose its model catalog");
+    }
+    return await this.executor.listModels();
   }
 
   assertPackagePresentationIdle(dispatchId: string): void {
@@ -364,7 +401,13 @@ export class DispatchService {
     if (this.activeStarts.has(key)) {
       throw new Error("This work package is already starting");
     }
-    const run = this.executeStart(registered, parsed.planId, parsed.packageId).finally(() => {
+    const run = this.executeStart(
+      registered,
+      parsed.planId,
+      parsed.packageId,
+      parsed.model,
+      parsed.reasoningEffort,
+    ).finally(() => {
       this.activeStarts.delete(key);
     });
     this.activeStarts.set(key, run);
@@ -417,23 +460,7 @@ export class DispatchService {
       throw new Error("BacklogSmith is shutting down");
     }
     const { dispatchId } = dispatchMutationSchema.parse(input);
-    const dispatch = this.store.getDispatch(dispatchId);
-    if (!dispatch) {
-      throw new Error("The selected dispatch no longer exists");
-    }
-    const mergeKey = dispatch.baseWorktreeId;
-    if (this.activeMergesByBase.has(mergeKey)) {
-      throw new Error("Another package is already being merged into this base worktree");
-    }
-    const operation = Promise.resolve().then(() => this.executeMerge(dispatchId));
-    this.activeMergesByBase.set(mergeKey, operation);
-    this.activeMutations.add(operation);
-    try {
-      await operation;
-    } finally {
-      this.activeMutations.delete(operation);
-      this.activeMergesByBase.delete(mergeKey);
-    }
+    await this.runBaseMergeOperation(dispatchId, () => this.executeMerge(dispatchId));
   }
 
   async review(input: unknown): Promise<void> {
@@ -449,6 +476,49 @@ export class DispatchService {
       throw new Error("BacklogSmith is shutting down");
     }
     const { dispatchId } = dispatchMutationSchema.parse(input);
+    await this.runReviewAcceptance(dispatchId, false);
+  }
+
+  async acceptAndMerge(input: unknown): Promise<void> {
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
+    const { dispatchId } = dispatchMutationSchema.parse(input);
+    await this.runReviewAcceptance(dispatchId, true);
+  }
+
+  async resolveConflicts(input: unknown): Promise<void> {
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
+    const { dispatchId } = dispatchMutationSchema.parse(input);
+    if (this.activeConflictResolutions.has(dispatchId)) {
+      throw new Error("The selected merge conflicts are already being resolved");
+    }
+    if (
+      this.activeReviewStarts.has(dispatchId) ||
+      this.activeReviews.has(dispatchId) ||
+      this.activeReviewAcceptances.has(dispatchId) ||
+      this.activeRevisionStarts.has(dispatchId)
+    ) {
+      throw new Error("Wait for the active package operation to finish");
+    }
+    const operation = this.runBaseMergeOperation(
+      dispatchId,
+      () => this.executeResolveConflicts(dispatchId),
+    );
+    this.activeConflictResolutions.set(dispatchId, operation);
+    try {
+      await operation;
+    } finally {
+      this.activeConflictResolutions.delete(dispatchId);
+    }
+  }
+
+  private async runReviewAcceptance(
+    dispatchId: string,
+    mergeAfterAcceptance: boolean,
+  ): Promise<void> {
     if (this.activeReviewAcceptances.has(dispatchId)) {
       throw new Error("The selected review is already being accepted");
     }
@@ -458,14 +528,45 @@ export class DispatchService {
     if (this.activeRevisionStarts.has(dispatchId)) {
       throw new Error("The requested package changes are starting");
     }
-    const operation = this.executeAcceptReview(dispatchId);
+    const operation = this.runBaseMergeOperation(dispatchId, async () => {
+      await this.executeAcceptReview(dispatchId);
+      const accepted = this.store.getDispatch(dispatchId);
+      if (
+        mergeAfterAcceptance &&
+        accepted?.review?.status === "accepted" &&
+        accepted.mergeStatus === "ready"
+      ) {
+        await this.executeMerge(dispatchId, true);
+      }
+    });
     this.activeReviewAcceptances.set(dispatchId, operation);
+    try {
+      await operation;
+    } finally {
+      this.activeReviewAcceptances.delete(dispatchId);
+    }
+  }
+
+  private async runBaseMergeOperation(
+    dispatchId: string,
+    action: () => Promise<void>,
+  ): Promise<void> {
+    const dispatch = this.store.getDispatch(dispatchId);
+    if (!dispatch) {
+      throw new Error("The selected dispatch no longer exists");
+    }
+    const mergeKey = dispatch.baseWorktreeId;
+    if (this.activeMergesByBase.has(mergeKey)) {
+      throw new Error("Another package is already being merged into this base worktree");
+    }
+    const operation = Promise.resolve().then(action);
+    this.activeMergesByBase.set(mergeKey, operation);
     this.activeMutations.add(operation);
     try {
       await operation;
     } finally {
       this.activeMutations.delete(operation);
-      this.activeReviewAcceptances.delete(dispatchId);
+      this.activeMergesByBase.delete(mergeKey);
     }
   }
 
@@ -475,6 +576,9 @@ export class DispatchService {
     }
     const parsed = requestChangesSchema.parse(input);
     await this.activeThreadPresentations.get(parsed.dispatchId)?.catch(() => undefined);
+    if (this.activeConflictResolutions.has(parsed.dispatchId)) {
+      throw new Error("The selected merge conflicts are being prepared for resolution");
+    }
     if (this.activeReviewAcceptances.has(parsed.dispatchId)) {
       throw new Error("The selected review is already being accepted");
     }
@@ -551,6 +655,7 @@ export class DispatchService {
       pendingFeedback,
       mergeStatus: "unavailable",
       mergeDetail: "Requested changes are queued for the next package revision",
+      mergePreparation: null,
       updatedAt: requestedAt,
     };
     this.store.updateDispatch(queued);
@@ -640,6 +745,7 @@ export class DispatchService {
         : recommendation === "manual_review"
           ? "Manual verification is still required"
           : "Independent review found implementation gaps",
+      mergePreparation: null,
       updatedAt,
     });
     this.publish();
@@ -716,7 +822,10 @@ export class DispatchService {
     });
   }
 
-  private async executeMerge(dispatchId: string): Promise<void> {
+  private async executeMerge(
+    dispatchId: string,
+    useExistingPreparation = false,
+  ): Promise<void> {
     let dispatch = this.store.getDispatch(dispatchId);
     if (!dispatch) {
       throw new Error("The selected dispatch no longer exists");
@@ -739,6 +848,7 @@ export class DispatchService {
           mergeStatus: "blocked",
           mergeDetail:
             "The accepted package worktree changed; restore the accepted commit before merging",
+          mergePreparation: null,
           updatedAt,
         });
         this.publish();
@@ -756,7 +866,36 @@ export class DispatchService {
       };
       this.store.updateDispatch(dispatch);
     }
-    const mergeCommit = await this.worktrees.merge(dispatch);
+    if (
+      !useExistingPreparation ||
+      !dispatch.mergePreparation ||
+      dispatch.mergePreparation.conflicts.length > 0
+    ) {
+      dispatch = await this.prepareDispatchMerge(dispatch);
+    }
+    if (dispatch.mergeStatus !== "ready" || !dispatch.mergePreparation) {
+      return;
+    }
+    let mergeCommit: string;
+    try {
+      mergeCommit = await this.worktrees.merge(dispatch, dispatch.mergePreparation);
+    } catch (error) {
+      if (!errorMessage(error).includes("merge preparation is stale")) {
+        const refreshed = await this.prepareDispatchMerge(dispatch);
+        if (
+          refreshed.mergeStatus === "blocked" &&
+          refreshed.mergePreparation?.conflicts.length
+        ) {
+          return;
+        }
+        throw error;
+      }
+      dispatch = await this.prepareDispatchMerge(dispatch);
+      if (dispatch.mergeStatus !== "ready" || !dispatch.mergePreparation) {
+        return;
+      }
+      mergeCommit = await this.worktrees.merge(dispatch, dispatch.mergePreparation);
+    }
     const timestamp = this.now().toISOString();
     this.store.updateDispatch({
       ...dispatch,
@@ -770,10 +909,95 @@ export class DispatchService {
     this.publish();
   }
 
+  private async prepareDispatchMerge(dispatch: DispatchRecord): Promise<DispatchRecord> {
+    const result = await this.worktrees.prepareMerge(dispatch);
+    const checkedAt = this.now().toISOString();
+    const prepared: DispatchRecord = {
+      ...dispatch,
+      mergeStatus: result.status,
+      mergeDetail: result.detail,
+      mergePreparation: result.preparation
+        ? { ...result.preparation, checkedAt }
+        : null,
+      updatedAt: checkedAt,
+    };
+    this.store.updateDispatch(prepared);
+    this.publish();
+    return prepared;
+  }
+
+  private async executeResolveConflicts(dispatchId: string): Promise<void> {
+    const dispatch = this.store.getDispatch(dispatchId);
+    const preparation = dispatch?.mergePreparation;
+    if (
+      !dispatch ||
+      dispatch.review?.status !== "accepted" ||
+      dispatch.mergeStatus !== "blocked" ||
+      !preparation?.conflicts.length
+    ) {
+      throw new Error("Prepare an accepted merge conflict before resolving it");
+    }
+    if (!dispatch.threadId || !this.executor.revise) {
+      throw new Error("The selected coding agent cannot resolve this package");
+    }
+    if (dispatch.pendingFeedback.length > 0) {
+      throw new Error("Apply the queued package changes before resolving conflicts");
+    }
+    const requestedAt = this.now().toISOString();
+    const conflictList = preparation.conflicts
+      .map((conflict) => `- ${conflict.path} (${conflict.kind})`)
+      .join("\n");
+    const content = [
+      `Resolve this package against base ${preparation.baseHead.slice(0, 12)}.`,
+      "The managed worktree is prepared with Git conflict markers. Preserve both the current base behavior and the accepted package intent. Resolve only the overlapping integration decisions, stage every resolved file so Git reports no unmerged entries, run focused validation, and do not commit.",
+      "Conflicts:",
+      conflictList,
+    ].join("\n\n").slice(0, 20_000);
+    await this.worktrees.beginConflictResolution(dispatch, preparation);
+    this.store.updateDispatch({
+      ...dispatch,
+      pendingFeedback: [{
+        id: this.createId(),
+        content,
+        requestedAt,
+      }],
+      mergeStatus: "unavailable",
+      mergeDetail: "Conflict resolution revision is starting",
+      updatedAt: requestedAt,
+    });
+    this.publish();
+    try {
+      await this.startRevision(dispatchId, {
+        allowAcceptedReview: true,
+        repositoryHead: preparation.baseHead,
+      });
+    } catch (error) {
+      const restoreError = await this.worktrees
+        .restoreConflictResolution(dispatch, preparation.packageHead)
+        .then(() => null)
+        .catch((cause: unknown) => errorMessage(cause));
+      const updatedAt = this.now().toISOString();
+      this.store.updateDispatch({
+        ...dispatch,
+        mergeStatus: "blocked",
+        mergeDetail: restoreError
+          ? `Conflict resolution could not start and the package worktree could not be restored: ${restoreError}`
+          : `Conflict resolution could not start: ${errorMessage(error).slice(0, 2_000)}`,
+        updatedAt,
+      });
+      this.publish();
+      throw restoreError
+        ? new Error(`${errorMessage(error)}; worktree restore also failed: ${restoreError}`)
+        : error;
+    }
+  }
+
   private async executeStart(
     registered: RegisteredProject,
     planId: string,
     packageId: string,
+    model: string,
+    reasoningEffort: string,
   ): Promise<WorkspaceSnapshot> {
     const project = registered.selected;
     const stored = this.store.getPlan(planId, project.worktreeId);
@@ -825,7 +1049,7 @@ export class DispatchService {
     if (this.shuttingDown) {
       throw new Error("BacklogSmith is shutting down");
     }
-    await this.executor.prepare?.();
+    await this.executor.prepare?.(model, reasoningEffort);
     if (this.shuttingDown) {
       throw new Error("BacklogSmith is shutting down");
     }
@@ -843,7 +1067,7 @@ export class DispatchService {
     }
     const timestamp = this.now().toISOString();
     const starting: DispatchRecord = {
-      schemaVersion: 4,
+      schemaVersion: 5,
       id: dispatchId,
       providerId: this.executor.providerId,
       repositoryId: project.repositoryId,
@@ -872,7 +1096,8 @@ export class DispatchService {
       threadId: null,
       threadPresentationRevision: null,
       turnId: null,
-      model: null,
+      model,
+      reasoningEffort,
       status: "starting",
       agentOutcome: null,
       finalResponse: null,
@@ -883,6 +1108,7 @@ export class DispatchService {
       error: null,
       mergeStatus: "unavailable",
       mergeDetail: "The coding task has not completed",
+      mergePreparation: null,
       mergedAt: null,
       mergeCommit: null,
       transitions: [{
@@ -913,6 +1139,8 @@ export class DispatchService {
     let execution: DispatchExecution;
     try {
       execution = await this.executor.start({
+        model,
+        reasoningEffort,
         onActivity: (activity) => {
           this.recordActivity(starting.id, 1, activity);
         },
@@ -1015,11 +1243,16 @@ export class DispatchService {
       if (!this.shuttingDown) {
         const current = this.currentDispatch(dispatch);
         const wasCancelled = current.status === "cancelling";
-        const completionEvidenceError = !wasCancelled &&
-            response.outcome === "succeeded" &&
-            !await this.worktrees.hasReviewableChanges(current)
-          ? "Codex reported success but the package worktree has no changes"
-          : null;
+        const unresolvedConflicts = !wasCancelled &&
+          response.outcome === "succeeded" &&
+          await this.worktrees.hasUnresolvedConflicts(current);
+        const completionEvidenceError = unresolvedConflicts
+          ? "Codex reported success but Git still has unresolved merge conflicts"
+          : !wasCancelled &&
+              response.outcome === "succeeded" &&
+              !await this.worktrees.hasReviewableChanges(current)
+            ? "Codex reported success but the package worktree has no changes"
+            : null;
         const effectiveOutcome = completionEvidenceError
           ? "failed"
           : response.outcome;
@@ -1221,14 +1454,17 @@ export class DispatchService {
     }
   }
 
-  private async startRevision(dispatchId: string): Promise<void> {
+  private async startRevision(
+    dispatchId: string,
+    options: RevisionStartOptions = {},
+  ): Promise<void> {
     if (this.activeRevisionStarts.has(dispatchId)) {
       throw new Error("The requested package changes are already starting");
     }
     if (this.activeReviewStarts.has(dispatchId) || this.activeReviews.has(dispatchId)) {
       throw new Error("The independent review is still running");
     }
-    const operation = this.executeStartRevision(dispatchId);
+    const operation = this.executeStartRevision(dispatchId, options);
     this.activeRevisionStarts.set(dispatchId, operation);
     this.activeMutations.add(operation);
     try {
@@ -1239,7 +1475,10 @@ export class DispatchService {
     }
   }
 
-  private async executeStartRevision(dispatchId: string): Promise<void> {
+  private async executeStartRevision(
+    dispatchId: string,
+    options: RevisionStartOptions,
+  ): Promise<void> {
     const dispatch = this.store.getDispatch(dispatchId);
     if (!dispatch) {
       throw new Error("The selected dispatch no longer exists");
@@ -1262,7 +1501,7 @@ export class DispatchService {
     if (
       dispatch.mergedAt !== null ||
       dispatch.mergeCommit !== null ||
-      dispatch.review?.status === "accepted"
+      (dispatch.review?.status === "accepted" && !options.allowAcceptedReview)
     ) {
       throw new Error("Committed or merged packages cannot be revised in place");
     }
@@ -1277,8 +1516,8 @@ export class DispatchService {
         revisionFeedback: feedback,
         pendingFeedback: [],
         revisions: [...dispatch.revisions, archivedRevision],
+        repositoryHead: options.repositoryHead ?? dispatch.repositoryHead,
         turnId: null,
-        model: null,
         agentOutcome: null,
         finalResponse: null,
         validation: [],
@@ -1287,6 +1526,7 @@ export class DispatchService {
         error: null,
         mergeStatus: "unavailable",
         mergeDetail: `Package revision ${dispatch.revisionNumber + 1} is starting`,
+        mergePreparation: null,
       },
       "starting",
       startedAt,
@@ -1375,12 +1615,15 @@ export class DispatchService {
   private archiveRevision(dispatch: DispatchRecord): DispatchRevision {
     return {
       number: dispatch.revisionNumber,
+      repositoryHead: dispatch.repositoryHead,
+      mergePreparation: dispatch.mergePreparation,
       feedback: dispatch.revisionFeedback,
       startedAt: dispatch.revisionStartedAt,
       completedAt: dispatch.review?.completedAt ?? dispatch.updatedAt,
       threadId: dispatch.threadId,
       turnId: dispatch.turnId,
       model: dispatch.model,
+      reasoningEffort: dispatch.reasoningEffort,
       status: dispatch.status,
       agentOutcome: dispatch.agentOutcome,
       finalResponse: dispatch.finalResponse,
@@ -1447,6 +1690,7 @@ export class DispatchService {
         ),
         mergeStatus: "unavailable",
         mergeDetail: "Independent review could not inspect the managed worktree",
+        mergePreparation: null,
         updatedAt: requestedAt,
       });
       this.publish();
@@ -1462,6 +1706,7 @@ export class DispatchService {
         ...current,
         mergeStatus: "unavailable",
         mergeDetail: "Requested changes are queued for the next package revision",
+        mergePreparation: null,
         updatedAt,
       });
       this.publish();
@@ -1490,6 +1735,7 @@ export class DispatchService {
       review: runningReview,
       mergeStatus: "unavailable" as const,
       mergeDetail: "Independent acceptance review is running",
+      mergePreparation: null,
       updatedAt: requestedAt,
     };
     this.store.updateDispatch(running);
@@ -1579,6 +1825,7 @@ export class DispatchService {
         mergeDetail: recommendation === "approve"
           ? "Independent review passed; user acceptance is required"
           : "Independent review found gaps; inspect the report before accepting",
+        mergePreparation: null,
         updatedAt: completedAt,
       });
     } catch (error) {
@@ -1594,6 +1841,7 @@ export class DispatchService {
           ),
           mergeStatus: "unavailable",
           mergeDetail: "Independent review failed; run it again",
+          mergePreparation: null,
           updatedAt: failedAt,
         });
       }
@@ -1633,6 +1881,7 @@ export class DispatchService {
         ),
         mergeStatus: "unavailable",
         mergeDetail: "The review is stale because the managed worktree changed",
+        mergePreparation: null,
         updatedAt,
       });
       this.publish();
@@ -1642,7 +1891,7 @@ export class DispatchService {
     const workPackage = stored?.plan.packages.find(
       (item) => item.id === dispatch.packageId,
     );
-    let merge = workPackage
+    let merge: Awaited<ReturnType<DispatchWorktreeManager["finalize"]>> = workPackage
       ? await this.worktrees
           .finalize(
             dispatch,
@@ -1658,7 +1907,11 @@ export class DispatchService {
           detail: "The approved work package no longer exists",
         };
     let acceptedWorktreeFingerprint: string | null = null;
-    if (merge.status === "ready") {
+    if (
+      merge.acceptedWorktreeFingerprint ||
+      merge.status === "ready" ||
+      Boolean(merge.preparation?.conflicts.length)
+    ) {
       try {
         acceptedWorktreeFingerprint = merge.acceptedWorktreeFingerprint ??
           await this.worktrees.reviewFingerprint(dispatch);
@@ -1673,7 +1926,7 @@ export class DispatchService {
     const acceptedAt = this.now().toISOString();
     this.store.updateDispatch({
       ...dispatch,
-      review: merge.status === "ready"
+      review: acceptedWorktreeFingerprint
         ? {
             ...dispatch.review,
             status: "accepted",
@@ -1683,6 +1936,9 @@ export class DispatchService {
         : dispatch.review,
       mergeStatus: merge.status,
       mergeDetail: merge.detail,
+      mergePreparation: merge.preparation
+        ? { ...merge.preparation, checkedAt: acceptedAt }
+        : null,
       updatedAt: acceptedAt,
     });
     this.publish();
@@ -1791,7 +2047,7 @@ export class DispatchService {
         requirementIds.length > 0 &&
         requirementIds.every((id) => completedRequirementIds.has(id))
       ) {
-        this.store.setTaskStatus(source.id, dispatch.repositoryId, "done", timestamp);
+        this.store.completeTask(source.id, dispatch.repositoryId, timestamp);
       }
     }
   }

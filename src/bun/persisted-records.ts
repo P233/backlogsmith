@@ -143,14 +143,32 @@ const dispatchFeedbackSchema = z.object({
   requestedAt: z.string(),
 });
 
+const mergePreparationSchema = z.object({
+  baseHead: z.string().regex(/^[0-9a-f]{6,64}$/i),
+  packageHead: z.string().regex(/^[0-9a-f]{6,64}$/i),
+  mergeBase: z.string().regex(/^[0-9a-f]{6,64}$/i),
+  checkedAt: z.string(),
+  conflicts: z.array(z.object({
+    path: z.string().min(1).max(2_000),
+    kind: z.string().min(1).max(120),
+    baseDiff: z.string().max(16_000),
+    packageDiff: z.string().max(16_000),
+    conflictDiff: z.string().max(16_000),
+  })).max(50),
+  truncated: z.boolean(),
+});
+
 const dispatchRevisionSchema = z.object({
   number: z.number().int().positive(),
+  repositoryHead: z.string().optional(),
+  mergePreparation: mergePreparationSchema.nullable().optional(),
   feedback: z.array(dispatchFeedbackSchema).max(100),
   startedAt: z.string(),
   completedAt: z.string(),
   threadId: z.string().nullable(),
   turnId: z.string().nullable(),
   model: z.string().nullable(),
+  reasoningEffort: z.string().nullable().optional(),
   status: dispatchStatusSchema,
   agentOutcome: z.enum(["succeeded", "blocked", "failed"]).nullable(),
   finalResponse: z.string().nullable(),
@@ -177,6 +195,7 @@ const dispatchRecordSchema = z.object({
     z.literal(2),
     z.literal(3),
     z.literal(4),
+    z.literal(5),
   ]).default(1),
   id: z.string().uuid(),
   providerId: z.string().min(1).default("codex"),
@@ -207,6 +226,7 @@ const dispatchRecordSchema = z.object({
   threadPresentationRevision: z.number().int().positive().nullable().optional(),
   turnId: z.string().nullable(),
   model: z.string().nullable(),
+  reasoningEffort: z.string().nullable().optional(),
   status: dispatchStatusSchema,
   agentOutcome: z.enum(["succeeded", "blocked", "failed"]).nullable().default(null),
   finalResponse: z.string().nullable(),
@@ -217,6 +237,7 @@ const dispatchRecordSchema = z.object({
   error: z.string().nullable(),
   mergeStatus: z.enum(["unavailable", "ready", "blocked", "merged"]),
   mergeDetail: z.string(),
+  mergePreparation: mergePreparationSchema.nullable().optional(),
   mergedAt: z.string().nullable(),
   mergeCommit: z.string().nullable(),
   transitions: z.array(z.object({
@@ -396,7 +417,7 @@ export function parseStoredDispatch(value: string): DispatchRecord {
   const review = parsed.review ? hydrateReview(parsed.review) : null;
   return {
     ...parsed,
-    schemaVersion: 4,
+    schemaVersion: 5,
     packageLogicalId: parsed.packageLogicalId ??
       `legacy:${parsed.planId}:${parsed.packageId}`,
     revisionNumber: parsed.revisionNumber ?? 1,
@@ -405,12 +426,17 @@ export function parseStoredDispatch(value: string): DispatchRecord {
     pendingFeedback: parsed.pendingFeedback ?? [],
     revisions: (parsed.revisions ?? []).map((revision) => ({
       ...revision,
+      repositoryHead: revision.repositoryHead ?? parsed.repositoryHead,
+      mergePreparation: revision.mergePreparation ?? null,
+      reasoningEffort: revision.reasoningEffort ?? null,
       review: revision.review ? hydrateReview(revision.review) : null,
     })),
     activity: parsed.activity ?? [],
     threadPresentationRevision: parsed.threadPresentationRevision ?? null,
+    reasoningEffort: parsed.reasoningEffort ?? null,
     reviewRequired: parsed.reviewRequired ?? parsed.schemaVersion >= 3,
     review,
+    mergePreparation: parsed.mergePreparation ?? null,
   } as DispatchRecord;
 }
 
