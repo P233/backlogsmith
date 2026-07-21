@@ -69,6 +69,24 @@ bun run build:canary
 
 `bun run build:canary` builds an unsigned local artifact. Production distribution still requires platform signing, notarization, and updater validation.
 
+## Package for macOS and Windows
+
+```bash
+bun run package
+```
+
+The packaging command validates the project, builds a stable installer for the
+current host, verifies required artifacts, and writes SHA-256 checksums. Use
+`bun run package:canary` for a test channel. Electrobun builds host-native
+artifacts, so the GitHub Actions `Build desktop artifacts` workflow runs the same
+command on macOS ARM64, macOS Intel, and Windows x64 runners.
+
+Unsigned artifacts remain test-only. Trusted testers can build from source to
+avoid downloaded-binary quarantine, but public distribution still requires
+Developer ID signing/notarization on macOS and trusted Authenticode signing on
+Windows. See [docs/building.md](docs/building.md) for commands, CI behavior, and
+the unsigned-build limitations.
+
 ## Boundaries
 
 - The Bun main process is the only owner of SQLite, Git subprocesses, and Codex App Server.

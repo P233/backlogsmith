@@ -1,5 +1,20 @@
 import type { ElectrobunConfig } from "electrobun";
 
+const hasEnvironmentValue = (name: string): boolean =>
+  Boolean(process.env[name]?.trim());
+
+const macCodeSigningEnabled = hasEnvironmentValue("ELECTROBUN_DEVELOPER_ID");
+const appleIdNotarizationEnabled = [
+  "ELECTROBUN_APPLEID",
+  "ELECTROBUN_APPLEIDPASS",
+  "ELECTROBUN_TEAMID",
+].every(hasEnvironmentValue);
+const apiKeyNotarizationEnabled = [
+  "ELECTROBUN_APPLEAPIISSUER",
+  "ELECTROBUN_APPLEAPIKEY",
+  "ELECTROBUN_APPLEAPIKEYPATH",
+].every(hasEnvironmentValue);
+
 export default {
   app: {
     name: "BacklogSmith",
@@ -15,6 +30,9 @@ export default {
     watchIgnore: ["dist/**", "src/mainview/**"],
     mac: {
       bundleCEF: false,
+      codesign: macCodeSigningEnabled,
+      notarize: macCodeSigningEnabled &&
+        (appleIdNotarizationEnabled || apiKeyNotarizationEnabled),
     },
     linux: {
       bundleCEF: false,

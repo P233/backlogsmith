@@ -31,6 +31,8 @@ describe("inspectRepository", () => {
         "user.name=BacklogSmith Test",
         "-c",
         "user.email=test@backlogsmith.local",
+        "-c",
+        "commit.gpgsign=false",
         "commit",
         "-m",
         "Initial commit",
