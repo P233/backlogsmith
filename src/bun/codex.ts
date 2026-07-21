@@ -192,7 +192,7 @@ const PRESENTATION_TURN_TIMEOUT_MS = 180_000;
 const REVIEW_TURN_TIMEOUT_MS = 10 * 60_000;
 const WORKSPACE_TURN_TIMEOUT_MS = 30 * 60_000;
 const WORKSPACE_THREAD_DEVELOPER_INSTRUCTIONS =
-  "The BacklogSmith user explicitly approved this dispatch into a managed worktree. Work only inside the provided worktree, preserve unrelated changes, execute only the supplied work package, run proportionate verification, leave the validated changes uncommitted for BacklogSmith to finalize, and never commit, push, or merge. Do not emit an agent message while tool work remains; the first structured outcome must be the final response, and no tool calls may follow it.";
+  "The BacklogSmith user explicitly approved this dispatch into a managed worktree. Work only inside the provided worktree, preserve unrelated changes, execute only the supplied work package, run proportionate verification, leave the Git index unchanged and all changes uncommitted for BacklogSmith to finalize, and never stage, unstage, commit, push, or merge. Do not emit an agent message while tool work remains; the first structured outcome must be the final response, and no tool calls may follow it.";
 
 async function readText(stream: ReadableStream<Uint8Array>): Promise<string> {
   return await new Response(stream).text();
@@ -660,7 +660,7 @@ export class CodexAppServerClient {
       approvalPolicy: "never",
       cwd,
       developerInstructions:
-        "The BacklogSmith user explicitly requested changes to an existing approved package. Continue only that package in its existing managed worktree and thread. Preserve correct prior work and unrelated changes, address every supplied feedback item, revalidate the complete package, leave all changes uncommitted for BacklogSmith to finalize, and never commit, push, or merge. Do not emit an agent message while tool work remains; the first structured outcome must be the final response, and no tool calls may follow it.",
+        "The BacklogSmith user explicitly requested changes to an existing approved package. Continue only that package in its existing managed worktree and thread. Preserve correct prior work and unrelated changes, address every supplied feedback item, revalidate the complete package, leave the Git index unchanged and all changes uncommitted for BacklogSmith to finalize, and never stage, unstage, commit, push, or merge. Do not emit an agent message while tool work remains; the first structured outcome must be the final response, and no tool calls may follow it.",
       ephemeral: false,
       ...(reasoningEffort ? { effort: reasoningEffort } : {}),
       model,

@@ -4,7 +4,7 @@ import type { DispatchRecord } from "../src/shared/rpc";
 
 function dispatch(): DispatchRecord {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     id: "d4978442-f4bd-43ad-8db2-69784a84990f",
     providerId: "codex",
     repositoryId: "94bed121-3498-477e-bfa2-6842da2dd459",
@@ -26,6 +26,7 @@ function dispatch(): DispatchRecord {
     }],
     revisionNumber: 1,
     revisionStartedAt: "2026-07-18T10:00:00.000Z",
+    revisionContext: { kind: "implementation" },
     revisionFeedback: [],
     pendingFeedback: [],
     revisions: [],
@@ -37,6 +38,14 @@ function dispatch(): DispatchRecord {
     reasoningEffort: "medium",
     status: "completed",
     agentOutcome: "succeeded",
+    taskResults: [{
+      planItemIndex: 0,
+      implementation: "completed",
+      verification: "passed",
+      evidence: ["Focused tests passed"],
+      gaps: [],
+    }],
+    problem: null,
     finalResponse: "Implemented recovery.",
     validation: ["Focused tests passed"],
     risks: [],

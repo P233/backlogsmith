@@ -2,6 +2,7 @@ import { z } from "zod";
 import type {
   ConsultationRecord,
   DispatchRecord,
+  DispatchRevisionContext,
   DispatchReview,
   PlanRecord,
   ReviewCriterionVerdict,
@@ -103,6 +104,31 @@ const dispatchStatusSchema = z.enum([
   "interrupted",
 ]);
 
+const dispatchProblemSchema = z.object({
+  stage: z.enum([
+    "startup",
+    "execution",
+    "validation",
+    "review",
+    "merge",
+    "recovery",
+  ]),
+  code: z.string().trim().min(1).max(120),
+  source: z.enum(["user", "git", "codex", "environment", "backlogsmith"]),
+  certainty: z.enum(["confirmed", "uncertain"]),
+  message: z.string().trim().min(1).max(4_000),
+  technicalDetail: z.string().max(8_000).nullable(),
+  occurredAt: z.string(),
+});
+
+const dispatchTaskResultSchema = z.object({
+  planItemIndex: z.number().int().nonnegative(),
+  implementation: z.enum(["completed", "partial", "not_started", "unknown"]),
+  verification: z.enum(["passed", "failed", "not_run", "manual_required"]),
+  evidence: z.array(z.string().max(2_000)).max(20),
+  gaps: z.array(z.string().max(2_000)).max(20),
+});
+
 const dispatchReviewSchema = z.object({
   status: z.enum(["running", "completed", "failed", "accepted"]),
   requestedAt: z.string(),
@@ -158,9 +184,19 @@ const mergePreparationSchema = z.object({
   truncated: z.boolean(),
 });
 
+const dispatchRevisionContextSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("implementation") }),
+  z.object({ kind: z.literal("user-change") }),
+  z.object({
+    kind: z.literal("conflict-resolution"),
+    preparation: mergePreparationSchema,
+  }),
+]);
+
 const dispatchRevisionSchema = z.object({
   number: z.number().int().positive(),
   repositoryHead: z.string().optional(),
+  context: dispatchRevisionContextSchema.optional(),
   mergePreparation: mergePreparationSchema.nullable().optional(),
   feedback: z.array(dispatchFeedbackSchema).max(100),
   startedAt: z.string(),
@@ -171,6 +207,8 @@ const dispatchRevisionSchema = z.object({
   reasoningEffort: z.string().nullable().optional(),
   status: dispatchStatusSchema,
   agentOutcome: z.enum(["succeeded", "blocked", "failed"]).nullable(),
+  taskResults: z.array(dispatchTaskResultSchema).max(500).optional(),
+  problem: dispatchProblemSchema.nullable().optional(),
   finalResponse: z.string().nullable(),
   validation: z.array(z.string()),
   risks: z.array(z.string()),
@@ -196,6 +234,7 @@ const dispatchRecordSchema = z.object({
     z.literal(3),
     z.literal(4),
     z.literal(5),
+    z.literal(6),
   ]).default(1),
   id: z.string().uuid(),
   providerId: z.string().min(1).default("codex"),
@@ -218,6 +257,7 @@ const dispatchRecordSchema = z.object({
   })),
   revisionNumber: z.number().int().positive().optional(),
   revisionStartedAt: z.string().optional(),
+  revisionContext: dispatchRevisionContextSchema.optional(),
   revisionFeedback: z.array(dispatchFeedbackSchema).max(100).optional(),
   pendingFeedback: z.array(dispatchFeedbackSchema).max(100).optional(),
   revisions: z.array(dispatchRevisionSchema).optional(),
@@ -229,6 +269,8 @@ const dispatchRecordSchema = z.object({
   reasoningEffort: z.string().nullable().optional(),
   status: dispatchStatusSchema,
   agentOutcome: z.enum(["succeeded", "blocked", "failed"]).nullable().default(null),
+  taskResults: z.array(dispatchTaskResultSchema).max(500).optional(),
+  problem: dispatchProblemSchema.nullable().optional(),
   finalResponse: z.string().nullable(),
   validation: z.array(z.string()).default([]),
   risks: z.array(z.string()).default([]),
@@ -412,28 +454,82 @@ export function parseStoredPlan(value: string): PlanRecord {
   } as PlanRecord;
 }
 
+function legacyConflictResolutionContext(
+  parsed: z.infer<typeof dispatchRecordSchema>,
+): DispatchRevisionContext | null {
+  const feedback = [
+    ...(parsed.revisionFeedback ?? []),
+    ...(parsed.pendingFeedback ?? []),
+  ];
+  if (!feedback.some((item) =>
+    item.content.includes("The managed worktree is prepared with Git conflict markers.")
+  )) {
+    return null;
+  }
+  const preparation = [...(parsed.revisions ?? [])]
+    .reverse()
+    .find((revision) => revision.mergePreparation)?.mergePreparation;
+  if (!preparation || parsed.repositoryHead !== preparation.baseHead) {
+    return null;
+  }
+  return { kind: "conflict-resolution", preparation };
+}
+
 export function parseStoredDispatch(value: string): DispatchRecord {
   const parsed = dispatchRecordSchema.parse(parseJson(value, "dispatch"));
   const review = parsed.review ? hydrateReview(parsed.review) : null;
+  const revisions = (parsed.revisions ?? []).map((revision) => ({
+    ...revision,
+    repositoryHead: revision.repositoryHead ?? parsed.repositoryHead,
+    context: revision.context ?? {
+      kind: revision.number > 1 ? "user-change" as const : "implementation" as const,
+    },
+    mergePreparation: revision.mergePreparation ?? null,
+    reasoningEffort: revision.reasoningEffort ?? null,
+    taskResults: revision.taskResults ?? [],
+    problem: revision.problem ?? null,
+    review: revision.review ? hydrateReview(revision.review) : null,
+  }));
+  const revisionContext = parsed.revisionContext ??
+    legacyConflictResolutionContext(parsed) ?? {
+      kind: parsed.revisionNumber && parsed.revisionNumber > 1
+        ? "user-change" as const
+        : "implementation" as const,
+    };
   return {
     ...parsed,
-    schemaVersion: 5,
+    schemaVersion: 6,
     packageLogicalId: parsed.packageLogicalId ??
       `legacy:${parsed.planId}:${parsed.packageId}`,
     revisionNumber: parsed.revisionNumber ?? 1,
     revisionStartedAt: parsed.revisionStartedAt ?? parsed.createdAt,
+    revisionContext,
     revisionFeedback: parsed.revisionFeedback ?? [],
     pendingFeedback: parsed.pendingFeedback ?? [],
-    revisions: (parsed.revisions ?? []).map((revision) => ({
-      ...revision,
-      repositoryHead: revision.repositoryHead ?? parsed.repositoryHead,
-      mergePreparation: revision.mergePreparation ?? null,
-      reasoningEffort: revision.reasoningEffort ?? null,
-      review: revision.review ? hydrateReview(revision.review) : null,
-    })),
+    revisions,
     activity: parsed.activity ?? [],
     threadPresentationRevision: parsed.threadPresentationRevision ?? null,
     reasoningEffort: parsed.reasoningEffort ?? null,
+    taskResults: parsed.taskResults ?? [],
+    problem: parsed.problem ?? (parsed.error
+      ? {
+          stage: parsed.review?.error
+            ? "review" as const
+            : parsed.mergeStatus === "blocked"
+              ? "merge" as const
+              : parsed.status === "starting"
+                ? "startup" as const
+                : "execution" as const,
+          code: "legacy_error",
+          source: "backlogsmith" as const,
+          certainty: parsed.status === "interrupted" && parsed.turnId === null
+            ? "uncertain" as const
+            : "confirmed" as const,
+          message: parsed.error.slice(0, 4_000),
+          technicalDetail: null,
+          occurredAt: parsed.updatedAt,
+        }
+      : null),
     reviewRequired: parsed.reviewRequired ?? parsed.schemaVersion >= 3,
     review,
     mergePreparation: parsed.mergePreparation ?? null,

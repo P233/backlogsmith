@@ -160,6 +160,13 @@ export class ApplicationService {
     return this.getSnapshot();
   }
 
+  async continueDispatch(input: unknown): Promise<ApplicationSnapshot> {
+    const { dispatch } = await this.requireSelectedDispatch(input);
+    this.consultations.assertPackageMutationAllowed(dispatch.id);
+    await this.dispatch.continuePackage({ dispatchId: dispatch.id });
+    return this.getSnapshot();
+  }
+
   async setDispatchCriterionVerification(
     input: unknown,
   ): Promise<ApplicationSnapshot> {

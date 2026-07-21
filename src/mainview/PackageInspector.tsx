@@ -1,9 +1,12 @@
 import { FloppyDiskIcon } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { PlanItem, PlanRecord } from "../shared/rpc";
+import type { DispatchTaskResult, PlanItem, PlanRecord } from "../shared/rpc";
 import { currentRevisionActivity } from "./dispatch-activity";
 import { AppIcon } from "./AppIcon";
-import type { PackageViewModel } from "./package-view-model";
+import {
+  getDispatchTaskProgress,
+  type PackageViewModel,
+} from "./package-view-model";
 import { WorkspacePanel } from "./WorkspacePanel";
 
 interface PackageInspectorProps {
@@ -26,6 +29,7 @@ interface TaskEditorProps {
   disabledReason: string | null;
   index: number;
   item: PlanItem;
+  result: DispatchTaskResult | null;
   onSave: (prompt: string, acceptanceCriteria: string[]) => Promise<boolean>;
 }
 
@@ -41,6 +45,7 @@ function TaskEditor({
   disabledReason,
   index,
   item,
+  result,
   onSave,
 }: TaskEditorProps) {
   const storedCriteria = item.acceptanceCriteria.join("\n");
@@ -88,10 +93,20 @@ function TaskEditor({
       <summary>
         <span>{String(index + 1).padStart(2, "0")}</span>
         <strong>{item.title}</strong>
-        <small>{item.acceptanceCriteria.length} criteria</small>
+        <small>
+          {result
+            ? `${result.implementation.replace("_", " ")} · ${result.verification.replace("_", " ")}`
+            : `${item.acceptanceCriteria.length} criteria`}
+        </small>
       </summary>
       <form onSubmit={(event) => void submit(event)}>
         <p>{item.description}</p>
+        {result?.gaps.length ? (
+          <div className="bs-package-task__result" data-status={result.implementation}>
+            <strong>Reported gap</strong>
+            <p>{result.gaps.join(" · ")}</p>
+          </div>
+        ) : null}
         {disabledReason ? (
           <div className="bs-package-task__notice">{disabledReason}</div>
         ) : null}
@@ -183,6 +198,7 @@ export function PackageInspector({
   const dispatchActive = dispatch?.status === "starting" ||
     dispatch?.status === "running" ||
     dispatch?.status === "cancelling";
+  const taskProgress = dispatch ? getDispatchTaskProgress(dispatch) : null;
 
   return (
     <WorkspacePanel
@@ -200,6 +216,19 @@ export function PackageInspector({
           </div>
           <p>{workPackage.summary}</p>
         </section>
+
+        {dispatch?.problem ? (
+          <section className="bs-package-inspector__problem" role="alert">
+            <div>
+              <span>{dispatch.problem.stage} issue</span>
+              <strong>{dispatch.problem.message}</strong>
+            </div>
+            <p>
+              {taskProgress?.completed ?? 0} of {taskProgress?.total ?? dispatch.items.length}
+              {" "}tasks complete. Existing changes remain in {dispatch.branch}.
+            </p>
+          </section>
+        ) : null}
 
         {dispatch ? (
           <section
@@ -260,6 +289,9 @@ export function PackageInspector({
               }
               index={taskIndex}
               item={item}
+              result={dispatch?.taskResults.find(
+                (result) => result.planItemIndex === taskIndex,
+              ) ?? null}
               onSave={(prompt, acceptanceCriteria) => onUpdateTask({
                 planId: plan.id,
                 packageLogicalId: workPackage.logicalId,

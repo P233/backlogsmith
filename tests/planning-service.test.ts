@@ -114,7 +114,7 @@ function dispatchForPackage(
   overrides: Partial<DispatchRecord> = {},
 ): DispatchRecord {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     id: crypto.randomUUID(),
     providerId: "test-agent",
     repositoryId,
@@ -131,6 +131,7 @@ function dispatchForPackage(
     items: [],
     revisionNumber: 1,
     revisionStartedAt: "2026-07-15T14:30:00.000Z",
+    revisionContext: { kind: "implementation" },
     revisionFeedback: [],
     pendingFeedback: [],
     revisions: [],
@@ -141,6 +142,8 @@ function dispatchForPackage(
     reasoningEffort: "medium",
     status: "running",
     agentOutcome: null,
+    taskResults: [],
+    problem: null,
     finalResponse: null,
     validation: [],
     risks: [],

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { DispatchRecord } from "../shared/rpc";
 import {
   buildCompletedPackageDispatches,
+  getDispatchTaskProgress,
   getPackageDisplayState,
   isDispatchRevisionRetryable,
   isDispatchUnmerged,
@@ -9,7 +10,7 @@ import {
 
 type DisplayDispatch = Pick<
   DispatchRecord,
-  "mergePreparation" | "mergeStatus" | "mergedAt" | "review" | "status"
+  "mergePreparation" | "mergeStatus" | "mergedAt" | "problem" | "review" | "status"
 >;
 
 function dispatchWith(
@@ -19,6 +20,7 @@ function dispatchWith(
     mergePreparation: null,
     mergeStatus: "unavailable",
     mergedAt: null,
+    problem: null,
     review: null,
     status: "completed",
     ...overrides,
@@ -43,6 +45,24 @@ describe("getPackageDisplayState", () => {
     ).toEqual({
       label: "running",
       tone: "running",
+    });
+  });
+
+  test("surfaces uncertain startup without implying a safe retry", () => {
+    expect(getPackageDisplayState(dispatchWith({
+      status: "starting",
+      problem: {
+        stage: "startup",
+        code: "start_uncertain",
+        source: "codex",
+        certainty: "uncertain",
+        message: "Codex may have started this turn",
+        technicalDetail: null,
+        occurredAt: "2026-07-22T10:00:00.000Z",
+      },
+    }), true)).toEqual({
+      label: "Status uncertain",
+      tone: "warn",
     });
   });
 
@@ -154,5 +174,43 @@ describe("isDispatchUnmerged", () => {
     expect(isDispatchUnmerged(undefined)).toBe(true);
     expect(isDispatchUnmerged({ mergedAt: null })).toBe(true);
     expect(isDispatchUnmerged({ mergedAt: "2026-07-20T12:00:00.000Z" })).toBe(false);
+  });
+});
+
+describe("getDispatchTaskProgress", () => {
+  test("counts completed, partial, manual and unreported task results", () => {
+    expect(getDispatchTaskProgress({
+      items: [0, 1, 2, 3].map((planItemIndex) => ({
+        planItemIndex,
+        title: `Task ${planItemIndex + 1}`,
+        prompt: "Implement it",
+        acceptanceCriteria: ["It works"],
+      })),
+      taskResults: [{
+        planItemIndex: 0,
+        implementation: "completed",
+        verification: "passed",
+        evidence: ["Tests passed"],
+        gaps: [],
+      }, {
+        planItemIndex: 1,
+        implementation: "completed",
+        verification: "manual_required",
+        evidence: [],
+        gaps: ["Preview manually"],
+      }, {
+        planItemIndex: 2,
+        implementation: "partial",
+        verification: "not_run",
+        evidence: [],
+        gaps: ["Incomplete"],
+      }],
+    })).toEqual({
+      completed: 2,
+      manualRequired: 1,
+      partial: 1,
+      total: 4,
+      unknown: 1,
+    });
   });
 });

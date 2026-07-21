@@ -116,7 +116,7 @@ describe("AppStore", () => {
     const store = new AppStore(":memory:");
     store.saveProject(project());
     const dispatch: DispatchRecord = {
-      schemaVersion: 5,
+      schemaVersion: 6,
       id: "d4978442-f4bd-43ad-8db2-69784a84990f",
       providerId: "codex",
       repositoryId,
@@ -133,6 +133,7 @@ describe("AppStore", () => {
       items: [],
       revisionNumber: 2,
       revisionStartedAt: "2026-07-15T15:00:00.000Z",
+      revisionContext: { kind: "user-change" },
       revisionFeedback: [{
         id: "f25e4ba0-a24c-4693-8259-d0dc0f77ed4e",
         content: "Preserve this interrupted revision request.",
@@ -157,6 +158,8 @@ describe("AppStore", () => {
       reasoningEffort: "medium",
       status: "running",
       agentOutcome: null,
+      taskResults: [],
+      problem: null,
       finalResponse: null,
       validation: [],
       risks: [],

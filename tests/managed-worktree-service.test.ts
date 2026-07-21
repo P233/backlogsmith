@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppStore } from "../src/bun/app-store";
@@ -348,7 +348,7 @@ describe("ManagedWorktreeService", () => {
       })).toBe(true);
 
       const dispatch: DispatchRecord = {
-        schemaVersion: 5,
+        schemaVersion: 6,
         id: dispatchId,
         providerId: "codex",
         repositoryId: base.selected.repositoryId,
@@ -365,6 +365,7 @@ describe("ManagedWorktreeService", () => {
         items: [],
         revisionNumber: 1,
         revisionStartedAt: "2026-07-16T12:00:00.000Z",
+        revisionContext: { kind: "implementation" },
         revisionFeedback: [],
         pendingFeedback: [],
         revisions: [],
@@ -376,6 +377,8 @@ describe("ManagedWorktreeService", () => {
         reasoningEffort: "medium",
         status: "completed",
         agentOutcome: "succeeded",
+        taskResults: [],
+        problem: null,
         finalResponse: "Done",
         validation: ["Tests passed"],
         risks: [],
@@ -391,6 +394,10 @@ describe("ManagedWorktreeService", () => {
         createdAt: "2026-07-16T12:00:00.000Z",
         updatedAt: "2026-07-16T12:00:00.000Z",
       };
+      await mkdir(join(managedPath, ".serena"), { recursive: true });
+      await writeFile(join(managedPath, ".serena/project.yml"), "project: generated\n", "utf8");
+      await expect(manager.discardGeneratedArtifacts(dispatch)).resolves.toEqual([".serena"]);
+      expect(await git(managedPath, "status", "--short", "--", ".serena")).toBe("");
       const initialFingerprint = await manager.reviewFingerprint(dispatch);
       const spacedPath = join(managedPath, " leading.txt");
       await writeFile(spacedPath, "first\n", "utf8");
@@ -587,17 +594,25 @@ describe("ManagedWorktreeService", () => {
       );
       const preparedConflict = conflictPreview.preparation;
       expect(preparedConflict).toBeDefined();
-      await manager.beginConflictResolution(conflictDispatch, {
+      const preparedConflictWithTimestamp = {
         ...preparedConflict!,
         checkedAt: "2026-07-16T13:00:00.000Z",
-      });
+      };
+      await manager.beginConflictResolution(conflictDispatch, preparedConflictWithTimestamp);
       expect(await manager.hasUnresolvedConflicts(conflictDispatch)).toBe(true);
       expect(await readFile(join(conflictManagedPath, "feature.txt"), "utf8")).toContain(
         "<<<<<<<",
       );
       await writeFile(join(conflictManagedPath, "feature.txt"), "resolved-version\n", "utf8");
-      await git(conflictManagedPath, "add", "feature.txt");
+      await writeFile(join(conflictManagedPath, "unrelated-note.txt"), "leave untracked\n", "utf8");
+      await manager.stageResolvedConflicts(conflictDispatch, preparedConflictWithTimestamp);
       expect(await manager.hasUnresolvedConflicts(conflictDispatch)).toBe(false);
+      expect(await git(conflictManagedPath, "diff", "--cached", "--name-only")).toBe(
+        "feature.txt",
+      );
+      expect(await git(conflictManagedPath, "status", "--short", "--", "unrelated-note.txt"))
+        .toBe("?? unrelated-note.txt");
+      await rm(join(conflictManagedPath, "unrelated-note.txt"));
       await manager.restoreConflictResolution(
         conflictDispatch,
         preparedConflict!.packageHead,

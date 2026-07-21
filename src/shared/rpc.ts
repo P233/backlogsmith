@@ -284,6 +284,48 @@ export interface MergePreparation {
   truncated: boolean;
 }
 export type AgentOutcome = "succeeded" | "blocked" | "failed";
+export type DispatchProblemStage =
+  | "startup"
+  | "execution"
+  | "validation"
+  | "review"
+  | "merge"
+  | "recovery";
+export type DispatchProblemSource =
+  | "user"
+  | "git"
+  | "codex"
+  | "environment"
+  | "backlogsmith";
+export type DispatchProblemCertainty = "confirmed" | "uncertain";
+export type DispatchTaskImplementation =
+  | "completed"
+  | "partial"
+  | "not_started"
+  | "unknown";
+export type DispatchTaskVerification =
+  | "passed"
+  | "failed"
+  | "not_run"
+  | "manual_required";
+
+export interface DispatchProblem {
+  stage: DispatchProblemStage;
+  code: string;
+  source: DispatchProblemSource;
+  certainty: DispatchProblemCertainty;
+  message: string;
+  technicalDetail: string | null;
+  occurredAt: string;
+}
+
+export interface DispatchTaskResult {
+  planItemIndex: number;
+  implementation: DispatchTaskImplementation;
+  verification: DispatchTaskVerification;
+  evidence: string[];
+  gaps: string[];
+}
 export type ReviewCriterionVerdict =
   | "passed"
   | "partial"
@@ -386,9 +428,18 @@ export interface DispatchFeedback {
   requestedAt: string;
 }
 
+export type DispatchRevisionContext =
+  | { kind: "implementation" }
+  | { kind: "user-change" }
+  | {
+      kind: "conflict-resolution";
+      preparation: MergePreparation;
+    };
+
 export interface DispatchRevision {
   number: number;
   repositoryHead: string;
+  context: DispatchRevisionContext;
   mergePreparation: MergePreparation | null;
   feedback: DispatchFeedback[];
   startedAt: string;
@@ -399,6 +450,8 @@ export interface DispatchRevision {
   reasoningEffort: string | null;
   status: DispatchStatus;
   agentOutcome: AgentOutcome | null;
+  taskResults: DispatchTaskResult[];
+  problem: DispatchProblem | null;
   finalResponse: string | null;
   validation: string[];
   risks: string[];
@@ -440,7 +493,7 @@ export function settleDispatchActivity(
 }
 
 export interface DispatchRecord {
-  schemaVersion: 5;
+  schemaVersion: 6;
   id: string;
   providerId: string;
   repositoryId: string;
@@ -457,6 +510,7 @@ export interface DispatchRecord {
   items: DispatchItem[];
   revisionNumber: number;
   revisionStartedAt: string;
+  revisionContext: DispatchRevisionContext;
   revisionFeedback: DispatchFeedback[];
   pendingFeedback: DispatchFeedback[];
   revisions: DispatchRevision[];
@@ -468,6 +522,8 @@ export interface DispatchRecord {
   reasoningEffort: string | null;
   status: DispatchStatus;
   agentOutcome: AgentOutcome | null;
+  taskResults: DispatchTaskResult[];
+  problem: DispatchProblem | null;
   finalResponse: string | null;
   validation: string[];
   risks: string[];
@@ -484,6 +540,108 @@ export interface DispatchRecord {
   updatedAt: string;
 }
 
+export type DispatchRecoveryKind =
+  | "none"
+  | "track"
+  | "reconnect"
+  | "retry_dispatch"
+  | "continue_package"
+  | "retry_review"
+  | "request_changes"
+  | "verify_manually"
+  | "accept_merge"
+  | "retry_merge"
+  | "resolve_conflicts";
+
+export interface DispatchRecovery {
+  kind: DispatchRecoveryKind;
+  label: string;
+}
+
+export function deriveDispatchRecovery(
+  dispatch: Pick<
+    DispatchRecord,
+    | "agentOutcome"
+    | "mergePreparation"
+    | "mergeStatus"
+    | "mergedAt"
+    | "pendingFeedback"
+    | "problem"
+    | "review"
+    | "status"
+    | "threadId"
+    | "turnId"
+  >,
+): DispatchRecovery {
+  if (dispatch.mergedAt !== null) {
+    return { kind: "none", label: "Merged" };
+  }
+  if (
+    dispatch.status === "starting" ||
+    dispatch.status === "running" ||
+    dispatch.status === "cancelling"
+  ) {
+    return dispatch.problem?.certainty === "uncertain"
+      ? { kind: "reconnect", label: "Check status" }
+      : { kind: "track", label: "View activity" };
+  }
+  if (dispatch.review?.status === "running") {
+    return { kind: "track", label: "View review" };
+  }
+  if (dispatch.review?.status === "accepted") {
+    if (dispatch.mergePreparation?.conflicts.length) {
+      return { kind: "resolve_conflicts", label: "Resolve conflicts" };
+    }
+    return dispatch.mergeStatus === "ready"
+      ? { kind: "retry_merge", label: "Merge" }
+      : dispatch.mergeStatus === "blocked"
+        ? { kind: "retry_merge", label: "Retry merge" }
+        : { kind: "none", label: "Accepted" };
+  }
+  if (dispatch.review?.status === "failed") {
+    return { kind: "retry_review", label: "Retry review" };
+  }
+  if (dispatch.review?.status === "completed") {
+    if (dispatch.review.recommendation === "changes_required") {
+      return { kind: "request_changes", label: "Request changes" };
+    }
+    if (dispatch.review.recommendation === "manual_review") {
+      return { kind: "verify_manually", label: "Verify manually" };
+    }
+    return { kind: "accept_merge", label: "Accept & merge" };
+  }
+  if (
+    dispatch.status === "failed" ||
+    dispatch.status === "blocked" ||
+    dispatch.status === "cancelled" ||
+    dispatch.status === "interrupted"
+  ) {
+    if (dispatch.status === "interrupted" && dispatch.turnId === null) {
+      return { kind: "reconnect", label: "Check status" };
+    }
+    if (dispatch.threadId !== null && dispatch.turnId !== null) {
+      return { kind: "continue_package", label: "Continue package" };
+    }
+    if (dispatch.problem?.certainty === "uncertain") {
+      return { kind: "reconnect", label: "Check status" };
+    }
+    return dispatch.mergeStatus === "blocked"
+      ? { kind: "none", label: "Inspect worktree" }
+      : { kind: "retry_dispatch", label: "Retry dispatch" };
+  }
+  if (dispatch.status === "completed" && dispatch.agentOutcome === "succeeded") {
+    return { kind: "retry_review", label: "Run review" };
+  }
+  if (
+    dispatch.status === "completed" &&
+    dispatch.review === null &&
+    dispatch.mergeStatus === "blocked"
+  ) {
+    return { kind: "retry_dispatch", label: "Retry dispatch" };
+  }
+  return { kind: "none", label: "No action available" };
+}
+
 export function isDispatchRetryable(
   dispatch: Pick<
     DispatchRecord,
@@ -492,31 +650,14 @@ export function isDispatchRetryable(
     Pick<DispatchRecord, "revisionNumber" | "threadId" | "turnId">
   >,
 ): boolean {
-  if (dispatch.status === "interrupted" && dispatch.turnId === null) {
-    return false;
-  }
-  if (
-    dispatch.revisionNumber === 1 &&
-    dispatch.turnId === null &&
-    dispatch.status === "failed" &&
-    dispatch.threadId === null &&
-    dispatch.mergeStatus === "blocked"
-  ) {
-    return false;
-  }
-  if (
-    dispatch.status === "failed" ||
-    dispatch.status === "blocked" ||
-    dispatch.status === "cancelled" ||
-    dispatch.status === "interrupted"
-  ) {
-    return dispatch.pendingFeedback.length === 0 && dispatch.review === null;
-  }
-  return dispatch.status === "completed" &&
-    dispatch.mergeStatus === "blocked" &&
-    dispatch.mergedAt === null &&
-    dispatch.pendingFeedback.length === 0 &&
-    dispatch.review === null;
+  return deriveDispatchRecovery({
+    ...dispatch,
+    agentOutcome: null,
+    mergePreparation: null,
+    problem: null,
+    threadId: dispatch.threadId ?? null,
+    turnId: dispatch.turnId ?? null,
+  }).kind === "retry_dispatch";
 }
 
 export type PlanningStatus = "idle" | "scheduled" | "running" | "failed";
@@ -662,6 +803,10 @@ export type BacklogSmithRPC = {
       };
       requestDispatchChanges: {
         params: { dispatchId: string; content: string };
+        response: ApplicationSnapshot;
+      };
+      continueDispatch: {
+        params: { dispatchId: string };
         response: ApplicationSnapshot;
       };
       setDispatchCriterionVerification: {

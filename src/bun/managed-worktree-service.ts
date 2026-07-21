@@ -292,6 +292,89 @@ export class ManagedWorktreeService {
     return conflicts.stdout.trim().length > 0;
   }
 
+  async stageResolvedConflicts(
+    dispatch: Pick<DispatchRecord, "worktreeId">,
+    preparation: MergePreparation,
+  ): Promise<void> {
+    const managed = await this.registry.resolve(dispatch.worktreeId);
+    const root = managed.selected.root;
+    const head = await this.runGit(root, ["rev-parse", "HEAD"]);
+    if (head.stdout !== preparation.baseHead) {
+      throw new Error("The conflict-resolution worktree moved from its prepared base");
+    }
+    const expectedPaths = [...new Set(
+      preparation.conflicts.map((conflict) => conflict.path),
+    )].sort((left, right) => left.localeCompare(right));
+    if (expectedPaths.length === 0) {
+      throw new Error("The conflict-resolution context has no prepared paths");
+    }
+    const unresolved = await this.runGit(root, [
+      "diff",
+      "--name-only",
+      "--diff-filter=U",
+      "-z",
+    ]);
+    const expected = new Set(expectedPaths);
+    const unexpected = unresolved.stdout
+      .split("\0")
+      .filter(Boolean)
+      .filter((path) => !expected.has(path));
+    if (unexpected.length > 0) {
+      throw new Error(
+        `Unprepared merge conflicts remain: ${unexpected.join(", ")}`,
+      );
+    }
+    await this.runGit(root, ["add", "-A", "--", ...expectedPaths]);
+    if (await this.hasUnresolvedConflicts(dispatch)) {
+      throw new Error("Git still reports unresolved entries after staging prepared conflicts");
+    }
+    const finalHead = await this.runGit(root, ["rev-parse", "HEAD"]);
+    if (finalHead.stdout !== preparation.baseHead) {
+      throw new Error("The conflict-resolution worktree HEAD changed while staging conflicts");
+    }
+  }
+
+  async discardGeneratedArtifacts(dispatch: DispatchRecord): Promise<string[]> {
+    const managed = await this.registry.resolve(dispatch.worktreeId);
+    const root = managed.selected.root;
+    const intent = dispatch.items
+      .flatMap((item) => [item.title, item.prompt, ...item.acceptanceCriteria])
+      .join("\n")
+      .toLowerCase();
+    const removed: string[] = [];
+    for (const path of [".serena"] as const) {
+      if (intent.includes(path)) {
+        continue;
+      }
+      const tracked = await this.runGit(root, [
+        "ls-tree",
+        "-r",
+        "--name-only",
+        "HEAD",
+        "--",
+        path,
+      ]);
+      if (tracked.stdout.trim()) {
+        continue;
+      }
+      const status = await this.runGit(root, [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--",
+        path,
+      ]);
+      if (!status.stdout) {
+        continue;
+      }
+      await this.runGit(root, ["reset", "--", path]);
+      await rm(join(root, path), { recursive: true, force: true });
+      removed.push(path);
+    }
+    return removed;
+  }
+
   async beginConflictResolution(
     dispatch: DispatchRecord,
     preparation: MergePreparation,

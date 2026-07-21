@@ -97,18 +97,111 @@ describe("persisted record compatibility", () => {
 
     expect(dispatch.packageLogicalId).toBe(`legacy:${planId}:legacy-package`);
     expect(dispatch).toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       revisionNumber: 1,
       revisionStartedAt: "2026-07-16T12:00:00.000Z",
+      revisionContext: { kind: "implementation" },
       revisionFeedback: [],
       pendingFeedback: [],
       revisions: [],
       activity: [],
       threadPresentationRevision: null,
       reasoningEffort: null,
+      taskResults: [],
+      problem: null,
       reviewRequired: false,
       review: null,
     });
+  });
+
+  test("rehydrates an active legacy conflict revision with its prepared paths", () => {
+    const preparation = {
+      baseHead: "def456",
+      packageHead: "abc123",
+      mergeBase: "abc123",
+      checkedAt: "2026-07-18T10:07:00.000Z",
+      conflicts: [{
+        path: ".serena/project.yml",
+        kind: "Both added",
+        baseDiff: "base diff",
+        packageDiff: "package diff",
+        conflictDiff: "combined diff",
+      }],
+      truncated: false,
+    };
+    const dispatch = parseStoredDispatch(JSON.stringify({
+      schemaVersion: 5,
+      id: "d4978442-f4bd-43ad-8db2-69784a84990f",
+      providerId: "codex",
+      repositoryId: "94bed121-3498-477e-bfa2-6842da2dd459",
+      baseWorktreeId: "ee81d076-8b94-48c1-87a7-ff1b49406799",
+      worktreeId: "71715187-2435-4185-ad57-9487ad0bfbc0",
+      worktreePath: "/repo-feature",
+      branch: "backlogsmith/review-ui",
+      planId,
+      planTitle: "Review plan",
+      packageId: "review-ui",
+      packageLogicalId: "review-ui",
+      packageTitle: "Review UI",
+      repositoryHead: preparation.baseHead,
+      items: [],
+      revisionNumber: 4,
+      revisionStartedAt: "2026-07-18T10:08:00.000Z",
+      revisionFeedback: [{
+        id: "c4743e57-cce3-49aa-a816-0f0af91bd653",
+        content:
+          "The managed worktree is prepared with Git conflict markers. Resolve the package.",
+        requestedAt: "2026-07-18T10:08:00.000Z",
+      }],
+      pendingFeedback: [],
+      revisions: [{
+        number: 2,
+        repositoryHead: "abc123",
+        mergePreparation: preparation,
+        feedback: [],
+        startedAt: "2026-07-18T10:02:00.000Z",
+        completedAt: "2026-07-18T10:03:00.000Z",
+        threadId: "implementation-thread",
+        turnId: "implementation-turn-2",
+        model: "implementation-model",
+        reasoningEffort: "high",
+        status: "completed",
+        agentOutcome: "succeeded",
+        finalResponse: "Completed the package revision.",
+        validation: [],
+        risks: [],
+        review: null,
+        error: null,
+      }],
+      activity: [],
+      threadId: "implementation-thread",
+      threadPresentationRevision: null,
+      turnId: "implementation-turn-4",
+      model: "implementation-model",
+      reasoningEffort: "high",
+      status: "blocked",
+      agentOutcome: "blocked",
+      finalResponse: "Git staging was unavailable.",
+      validation: [],
+      risks: [],
+      reviewRequired: true,
+      review: null,
+      error: "Git staging was unavailable.",
+      mergeStatus: "unavailable",
+      mergeDetail: "Conflict revision is blocked",
+      mergePreparation: null,
+      mergedAt: null,
+      mergeCommit: null,
+      transitions: [],
+      createdAt: "2026-07-18T10:00:00.000Z",
+      updatedAt: "2026-07-18T10:09:00.000Z",
+    }));
+
+    expect(dispatch.revisionContext).toEqual({
+      kind: "conflict-resolution",
+      preparation,
+    });
+    expect(dispatch.revisions[0]?.context).toEqual({ kind: "user-change" });
   });
 
   test("rehydrates legacy runtime gaps as pending verification", () => {
@@ -210,7 +303,7 @@ describe("persisted record compatibility", () => {
       }],
     });
     expect(dispatch).toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       reasoningEffort: null,
       mergePreparation: {
         conflicts: [{ path: "src/Row.tsx", kind: "Both modified" }],

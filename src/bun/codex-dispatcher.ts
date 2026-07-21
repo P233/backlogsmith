@@ -29,12 +29,19 @@ const dispatchCompletionSchema = z.object({
   summary: z.string().trim().min(1).max(8_000),
   validation: z.array(z.string().trim().min(1).max(1_000)).max(20),
   risks: z.array(z.string().trim().min(1).max(1_000)).max(20),
+  taskResults: z.array(z.object({
+    packageOrder: z.number().int().positive(),
+    implementation: z.enum(["completed", "partial", "not_started", "unknown"]),
+    verification: z.enum(["passed", "failed", "not_run", "manual_required"]),
+    evidence: z.array(z.string().trim().min(1).max(2_000)).max(20),
+    gaps: z.array(z.string().trim().min(1).max(2_000)).max(20),
+  })).max(500),
 });
 
 const DISPATCH_OUTPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["outcome", "summary", "validation", "risks"],
+  required: ["outcome", "summary", "validation", "risks", "taskResults"],
   properties: {
     outcome: { type: "string", enum: ["succeeded", "blocked", "failed"] },
     summary: { type: "string", minLength: 1, maxLength: 8_000 },
@@ -48,12 +55,55 @@ const DISPATCH_OUTPUT_SCHEMA = {
       maxItems: 20,
       items: { type: "string", minLength: 1, maxLength: 1_000 },
     },
+    taskResults: {
+      type: "array",
+      maxItems: 500,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "packageOrder",
+          "implementation",
+          "verification",
+          "evidence",
+          "gaps",
+        ],
+        properties: {
+          packageOrder: { type: "integer", minimum: 1 },
+          implementation: {
+            type: "string",
+            enum: ["completed", "partial", "not_started", "unknown"],
+          },
+          verification: {
+            type: "string",
+            enum: ["passed", "failed", "not_run", "manual_required"],
+          },
+          evidence: {
+            type: "array",
+            maxItems: 20,
+            items: { type: "string", minLength: 1, maxLength: 2_000 },
+          },
+          gaps: {
+            type: "array",
+            maxItems: 20,
+            items: { type: "string", minLength: 1, maxLength: 2_000 },
+          },
+        },
+      },
+    },
   },
 } satisfies Record<string, unknown>;
 
 function parseCompletion(value: string): DispatchCompletion {
   try {
-    return dispatchCompletionSchema.parse(JSON.parse(value) as unknown);
+    const parsed = dispatchCompletionSchema.parse(JSON.parse(value) as unknown);
+    return {
+      ...parsed,
+      taskResults: parsed.taskResults.map(({ packageOrder, ...result }) => ({
+        ...result,
+        planItemIndex: packageOrder - 1,
+      })),
+    };
   } catch (error) {
     throw new Error("Codex returned an invalid structured dispatch result", { cause: error });
   }
@@ -317,12 +367,15 @@ Rules:
 - Inspect the current repository before editing and preserve unrelated user changes.
 - Complete every task in the package in the listed order. Do not implement work from other packages.
 - Follow repository instructions and run proportionate tests or checks for every changed behavior.
-- Leave the validated package changes uncommitted. BacklogSmith owns the single package commit.
-- Do not commit, push, merge, modify another worktree, or perform destructive operations.
+- Leave the Git index unchanged and all validated package changes uncommitted. BacklogSmith owns the single package commit.
+- Do not stage, unstage, commit, push, merge, modify another worktree, or perform destructive operations.
 - Do not emit progress messages, partial results, or an outcome object while tool work remains.
 - The first outcome object you emit must be the final response after implementation and validation are finished; do not call tools after it.
 - If a build or package tool cannot create its own sandbox inside the Codex sandbox, retry the failing constituent check with the tool's documented option that disables only the nested tool sandbox (for example, swift test --disable-sandbox); treat an aggregate check as satisfied only when every constituent passes, record the substitution, and never weaken the Codex sandbox.
 - Report outcome "succeeded" only when every task is complete and proportionate validation passed.
+- Return one taskResults entry for every package task, using its packageOrder. Mark implementation and verification independently.
+- Manual-only runtime verification does not block a completed implementation: use verification "manual_required", explain the gap, and report it as a risk for independent review.
+- Never report outcome "succeeded" when any task is partial, not started, unknown, failed verification, or has validation that was not run.
 - Report outcome "blocked" when external input or environment state is required, and "failed" when the implementation or validation failed.
 - Return the requested structured summary, validation results, and remaining risks accurately.
 
@@ -350,6 +403,12 @@ function buildRevisionPrompt(
       content: item.content,
     })),
   };
+  const conflictResolutionRules = dispatch.revisionContext.kind === "conflict-resolution"
+    ? `
+- This is a prepared conflict-resolution revision. Resolve the listed file contents, but do not stage files or modify Git metadata.
+- Git may continue to report unmerged index entries while you work; that is expected. BacklogSmith will stage exactly the prepared conflict paths after you report success.
+- Any older requested-change text telling you to stage resolved files is superseded by these rules.`
+    : "";
   return `Continue the existing user-approved package in this same managed worktree.
 
 Rules:
@@ -357,12 +416,14 @@ Rules:
 - Address every requested change below while preserving correct prior work and unrelated changes.
 - The original package scope and acceptance criteria remain authoritative unless the requested changes explicitly refine them.
 - Revalidate the complete package, including prior behavior affected by this revision.
-- Leave all validated changes uncommitted. BacklogSmith still owns one final package commit.
-- Do not commit, push, merge, modify another worktree, or implement work from other packages.
+- Leave the Git index unchanged and all validated changes uncommitted. BacklogSmith still owns one final package commit.
+- Do not stage, unstage, commit, push, merge, modify another worktree, or implement work from other packages.${conflictResolutionRules}
 - Do not emit progress messages, partial results, or an outcome object while tool work remains.
 - The first outcome object you emit must be the final response after implementation and validation are finished; do not call tools after it.
 - If a build or package tool cannot create its own sandbox inside the Codex sandbox, retry the failing constituent check with the tool's documented option that disables only the nested tool sandbox (for example, swift test --disable-sandbox); treat an aggregate check as satisfied only when every constituent passes, record the substitution, and never weaken the Codex sandbox.
 - Report outcome "succeeded" only when the complete revised package is ready for a new independent review.
+- Return one taskResults entry for every original package task, using its packageOrder. Reassess the complete package, not only the latest feedback.
+- Manual-only runtime verification may use verification "manual_required" with an explicit gap and risk; incomplete implementation or failed automated validation cannot be reported as "succeeded".
 - Return the requested structured summary, validation results, and remaining risks accurately.
 
 Package revision:
@@ -386,6 +447,14 @@ function buildReadableReport(dispatch: DispatchRecord): string {
   const summary = dispatch.finalResponse ?? dispatch.error ??
     "The package turn ended without a summary.";
   const title = dispatch.packageTitle.replaceAll(/\s+/g, " ").trim();
+  const taskResults = dispatch.items.map((item) => {
+    const result = dispatch.taskResults.find(
+      (candidate) => candidate.planItemIndex === item.planItemIndex,
+    );
+    return result
+      ? `- ${item.title}: ${result.implementation} · ${result.verification}`
+      : `- ${item.title}: result unavailable`;
+  }).join("\n");
   return `# ${title}
 
 **Revision ${dispatch.revisionNumber} · ${outcome}**
@@ -393,6 +462,10 @@ function buildReadableReport(dispatch: DispatchRecord): string {
 ## Summary
 
 ${summary}
+
+## Tasks
+
+${taskResults}
 
 ## Validation
 

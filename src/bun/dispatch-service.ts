@@ -3,11 +3,14 @@ import type {
   AgentOutcome,
   DispatchActivityEvent,
   DispatchFeedback,
+  DispatchProblem,
   DispatchRecord,
   DispatchRevision,
+  DispatchRevisionContext,
   DispatchReview,
   DispatchReviewCriterion,
   DispatchStatus,
+  DispatchTaskResult,
   DispatchTransition,
   ExecutionModelOption,
   MergePreparation,
@@ -21,6 +24,7 @@ import type {
   WorkspaceSnapshot,
 } from "../shared/rpc";
 import {
+  deriveDispatchRecovery,
   deriveReviewRecommendation,
   isDispatchRetryable,
   settleDispatchActivity,
@@ -99,6 +103,7 @@ export interface DispatchCompletion {
   summary: string;
   validation: string[];
   risks: string[];
+  taskResults: DispatchTaskResult[];
 }
 
 export interface DispatchExecutor {
@@ -180,6 +185,11 @@ export interface DispatchWorktreeManager {
   hasUnresolvedConflicts(
     dispatch: Pick<DispatchRecord, "worktreeId">,
   ): Promise<boolean>;
+  stageResolvedConflicts(
+    dispatch: Pick<DispatchRecord, "worktreeId">,
+    preparation: MergePreparation,
+  ): Promise<void>;
+  discardGeneratedArtifacts(dispatch: DispatchRecord): Promise<string[]>;
   beginConflictResolution(
     dispatch: DispatchRecord,
     preparation: MergePreparation,
@@ -206,12 +216,99 @@ interface DispatchServiceDependencies {
 }
 
 interface RevisionStartOptions {
+  allowEmptyFeedback?: boolean;
   allowAcceptedReview?: boolean;
   repositoryHead?: string;
+  revisionContext?: DispatchRevisionContext;
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function dispatchProblem(
+  stage: DispatchProblem["stage"],
+  code: string,
+  source: DispatchProblem["source"],
+  certainty: DispatchProblem["certainty"],
+  message: string,
+  occurredAt: string,
+  technicalDetail: string | null = null,
+): DispatchProblem {
+  return {
+    stage,
+    code,
+    source,
+    certainty,
+    message: message.slice(0, 4_000),
+    technicalDetail: technicalDetail?.slice(0, 4_000) ?? null,
+    occurredAt,
+  };
+}
+
+function normalizeTaskResults(
+  items: DispatchRecord["items"],
+  response: DispatchCompletion,
+): {
+  problem: { code: string; message: string } | null;
+  taskResults: DispatchTaskResult[];
+} {
+  const validIndexes = new Set(items.map((item) => item.planItemIndex));
+  const byIndex = new Map<number, DispatchTaskResult>();
+  let invalidReport = false;
+  for (const result of response.taskResults) {
+    if (!validIndexes.has(result.planItemIndex) || byIndex.has(result.planItemIndex)) {
+      invalidReport = true;
+      continue;
+    }
+    byIndex.set(result.planItemIndex, {
+      ...result,
+      evidence: result.evidence.map((item) => item.slice(0, 2_000)).slice(0, 20),
+      gaps: result.gaps.map((item) => item.slice(0, 2_000)).slice(0, 20),
+    });
+  }
+  const taskResults = items.map((item) => byIndex.get(item.planItemIndex) ?? {
+    planItemIndex: item.planItemIndex,
+    implementation: "unknown" as const,
+    verification: "not_run" as const,
+    evidence: [],
+    gaps: ["The coding agent did not report a result for this task"],
+  });
+  if (response.outcome !== "succeeded") {
+    return { problem: null, taskResults };
+  }
+  if (invalidReport || byIndex.size !== items.length) {
+    return {
+      problem: {
+        code: "incomplete_task_report",
+        message: "Codex reported success without one valid result for every package task",
+      },
+      taskResults,
+    };
+  }
+  const incomplete = taskResults.find((result) => result.implementation !== "completed");
+  if (incomplete) {
+    return {
+      problem: {
+        code: "incomplete_package",
+        message: "Codex reported success while one or more package tasks remain incomplete",
+      },
+      taskResults,
+    };
+  }
+  const unverified = taskResults.find((result) =>
+    result.verification === "failed" || result.verification === "not_run"
+  );
+  if (unverified) {
+    return {
+      problem: {
+        code: "validation_incomplete",
+        message: "Codex reported success while required automated validation failed or was not run",
+      },
+      taskResults,
+    };
+  }
+  return { problem: null, taskResults };
 }
 
 function contextMatches(stored: unknown, current: RepositoryContextSnapshot): boolean {
@@ -675,8 +772,35 @@ export class DispatchService {
       !this.activeReviews.has(queued.id) &&
       queued.review?.status !== "running"
     ) {
-      await this.startRevision(queued.id);
+      await this.startRevision(queued.id, {
+        revisionContext:
+          dispatch.revisionContext.kind === "conflict-resolution" &&
+            dispatch.status !== "completed"
+            ? dispatch.revisionContext
+            : { kind: "user-change" },
+      });
     }
+  }
+
+  async continuePackage(input: unknown): Promise<void> {
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
+    const { dispatchId } = dispatchMutationSchema.parse(input);
+    await this.activeThreadPresentations.get(dispatchId)?.catch(() => undefined);
+    const dispatch = this.store.getDispatch(dispatchId);
+    if (!dispatch) {
+      throw new Error("The selected dispatch no longer exists");
+    }
+    if (deriveDispatchRecovery(dispatch).kind !== "continue_package") {
+      throw new Error("This package is not ready to continue");
+    }
+    await this.startRevision(dispatchId, {
+      allowEmptyFeedback: true,
+      revisionContext: dispatch.revisionContext.kind === "conflict-resolution"
+        ? dispatch.revisionContext
+        : { kind: "implementation" },
+    });
   }
 
   setCriterionVerification(input: unknown): void {
@@ -849,6 +973,14 @@ export class DispatchService {
           mergeDetail:
             "The accepted package worktree changed; restore the accepted commit before merging",
           mergePreparation: null,
+          problem: dispatchProblem(
+            "merge",
+            "accepted_worktree_changed",
+            "git",
+            "confirmed",
+            "The accepted package worktree changed before merge",
+            updatedAt,
+          ),
           updatedAt,
         });
         this.publish();
@@ -901,6 +1033,7 @@ export class DispatchService {
       ...dispatch,
       mergeStatus: "merged",
       mergeDetail: "Merged into the base worktree",
+      problem: null,
       mergedAt: timestamp,
       mergeCommit,
       updatedAt: timestamp,
@@ -919,6 +1052,18 @@ export class DispatchService {
       mergePreparation: result.preparation
         ? { ...result.preparation, checkedAt }
         : null,
+      problem: result.status === "blocked"
+        ? dispatchProblem(
+            "merge",
+            result.preparation?.conflicts.length ? "merge_conflict" : "merge_blocked",
+            "git",
+            "confirmed",
+            result.detail,
+            checkedAt,
+          )
+        : dispatch.problem?.stage === "merge"
+          ? null
+          : dispatch.problem,
       updatedAt: checkedAt,
     };
     this.store.updateDispatch(prepared);
@@ -949,7 +1094,7 @@ export class DispatchService {
       .join("\n");
     const content = [
       `Resolve this package against base ${preparation.baseHead.slice(0, 12)}.`,
-      "The managed worktree is prepared with Git conflict markers. Preserve both the current base behavior and the accepted package intent. Resolve only the overlapping integration decisions, stage every resolved file so Git reports no unmerged entries, run focused validation, and do not commit.",
+      "The managed worktree is prepared with Git conflict markers. Preserve both the current base behavior and the accepted package intent. Resolve only the overlapping integration decisions and run focused validation. Do not stage, commit, merge, or otherwise modify Git metadata; BacklogSmith will stage exactly the prepared conflict paths after this turn succeeds.",
       "Conflicts:",
       conflictList,
     ].join("\n\n").slice(0, 20_000);
@@ -970,6 +1115,7 @@ export class DispatchService {
       await this.startRevision(dispatchId, {
         allowAcceptedReview: true,
         repositoryHead: preparation.baseHead,
+        revisionContext: { kind: "conflict-resolution", preparation },
       });
     } catch (error) {
       const restoreError = await this.worktrees
@@ -1067,7 +1213,7 @@ export class DispatchService {
     }
     const timestamp = this.now().toISOString();
     const starting: DispatchRecord = {
-      schemaVersion: 5,
+      schemaVersion: 6,
       id: dispatchId,
       providerId: this.executor.providerId,
       repositoryId: project.repositoryId,
@@ -1089,6 +1235,7 @@ export class DispatchService {
       })),
       revisionNumber: 1,
       revisionStartedAt: timestamp,
+      revisionContext: { kind: "implementation" },
       revisionFeedback: [],
       pendingFeedback: [],
       revisions: [],
@@ -1100,6 +1247,8 @@ export class DispatchService {
       reasoningEffort,
       status: "starting",
       agentOutcome: null,
+      taskResults: [],
+      problem: null,
       finalResponse: null,
       validation: [],
       risks: [],
@@ -1161,6 +1310,15 @@ export class DispatchService {
           ),
           threadId: error.threadId,
           error: errorMessage(error).slice(0, 4_000),
+          problem: dispatchProblem(
+            "startup",
+            "start_uncertain",
+            "codex",
+            "uncertain",
+            "Codex may have started this package, but BacklogSmith could not confirm the turn",
+            this.now().toISOString(),
+            errorMessage(error),
+          ),
           mergeDetail:
             "Codex start confirmation was lost; close BacklogSmith before retrying this package",
         };
@@ -1196,6 +1354,17 @@ export class DispatchService {
           failedAt,
         ),
         error: failureMessage.slice(0, 4_000),
+        problem: dispatchProblem(
+          "startup",
+          cleanupError ? "startup_cleanup_failed" : "start_rejected",
+          cleanupError ? "backlogsmith" : "codex",
+          "confirmed",
+          cleanupError
+            ? "The coding agent failed to start and its managed worktree could not be cleaned up"
+            : "The coding agent rejected the dispatch before the turn started",
+          failedAt,
+          failureMessage,
+        ),
         mergeStatus: cleanupError ? "blocked" as const : starting.mergeStatus,
         mergeDetail: cleanupError
           ? "The coding agent failed to start; managed worktree cleanup will be retried on the next launch"
@@ -1241,21 +1410,102 @@ export class DispatchService {
     try {
       const response = await completion;
       if (!this.shuttingDown) {
-        const current = this.currentDispatch(dispatch);
+        let current = this.currentDispatch(dispatch);
         const wasCancelled = current.status === "cancelling";
-        const unresolvedConflicts = !wasCancelled &&
+        let preparationProblem: { code: string; message: string } | null = null;
+        if (!wasCancelled && response.outcome === "succeeded") {
+          if (current.revisionContext.kind === "conflict-resolution") {
+            try {
+              await this.worktrees.stageResolvedConflicts(
+                current,
+                current.revisionContext.preparation,
+              );
+            } catch (error) {
+              preparationProblem = {
+                code: "conflict_staging_failed",
+                message:
+                  `BacklogSmith could not stage the resolved conflicts: ${errorMessage(error)}`,
+              };
+            }
+          }
+          if (!preparationProblem) {
+            try {
+              const removed = await this.worktrees.discardGeneratedArtifacts(current);
+              if (removed.length > 0) {
+                this.recordActivity(current.id, current.revisionNumber, {
+                  at: this.now().toISOString(),
+                  detail: removed.join(", "),
+                  id: `backlogsmith:discard-artifacts:${current.revisionNumber}`,
+                  kind: "file-change",
+                  status: "completed",
+                  title: "Discarded generated agent metadata",
+                });
+                current = this.currentDispatch(current);
+              }
+            } catch (error) {
+              preparationProblem = {
+                code: "artifact_cleanup_failed",
+                message:
+                  `BacklogSmith could not discard generated agent metadata: ${errorMessage(error)}`,
+              };
+            }
+          }
+        }
+        const normalized = normalizeTaskResults(current.items, response);
+        const unresolvedConflicts = !preparationProblem && !wasCancelled &&
           response.outcome === "succeeded" &&
           await this.worktrees.hasUnresolvedConflicts(current);
-        const completionEvidenceError = unresolvedConflicts
-          ? "Codex reported success but Git still has unresolved merge conflicts"
-          : !wasCancelled &&
-              response.outcome === "succeeded" &&
-              !await this.worktrees.hasReviewableChanges(current)
-            ? "Codex reported success but the package worktree has no changes"
-            : null;
-        const effectiveOutcome = completionEvidenceError
+        const noReviewableChanges = !preparationProblem && !wasCancelled &&
+          response.outcome === "succeeded" &&
+          !await this.worktrees.hasReviewableChanges(current);
+        const completionEvidenceProblem = preparationProblem ?? (unresolvedConflicts
+          ? {
+              code: "unresolved_conflicts",
+              message: "Codex reported success but Git still has unresolved merge conflicts",
+            }
+          : noReviewableChanges
+            ? {
+                code: "no_reviewable_changes",
+                message: "Codex reported success but the package worktree has no changes",
+              }
+            : normalized.problem);
+        const effectiveOutcome = completionEvidenceProblem
           ? "failed"
           : response.outcome;
+        const completedAt = this.now().toISOString();
+        const problem = wasCancelled || effectiveOutcome === "succeeded"
+          ? null
+          : completionEvidenceProblem
+            ? dispatchProblem(
+                completionEvidenceProblem.code === "incomplete_package" ||
+                    completionEvidenceProblem.code === "incomplete_task_report"
+                  ? "execution"
+                  : "validation",
+                completionEvidenceProblem.code,
+                "backlogsmith",
+                "confirmed",
+                completionEvidenceProblem.message,
+                completedAt,
+              )
+            : response.outcome === "blocked"
+              ? dispatchProblem(
+                  "execution",
+                  "agent_blocked",
+                  "environment",
+                  "confirmed",
+                  response.summary,
+                  completedAt,
+                )
+              : dispatchProblem(
+                  normalized.taskResults.some((result) => result.verification === "failed")
+                    ? "validation"
+                    : "execution",
+                  "agent_failed",
+                  "codex",
+                  "confirmed",
+                  response.summary,
+                  completedAt,
+                );
         const resultStatus = wasCancelled
           ? "cancelled"
           : effectiveOutcome === "succeeded"
@@ -1265,7 +1515,6 @@ export class DispatchService {
             (wasCancelled || effectiveOutcome !== "succeeded")
           ? current.revisionFeedback
           : [];
-        const completedAt = this.now().toISOString();
         const completed: DispatchRecord = {
           ...transition(
             current,
@@ -1276,7 +1525,7 @@ export class DispatchService {
               ? "The coding agent ended the turn after cancellation"
               : effectiveOutcome === "succeeded"
                 ? "The coding agent completed the approved work package"
-                : completionEvidenceError ??
+                : problem?.message ??
                   `The coding agent reported a ${effectiveOutcome} outcome`,
           ),
           activity: settleDispatchActivity(
@@ -1286,6 +1535,8 @@ export class DispatchService {
             completedAt,
           ),
           agentOutcome: wasCancelled ? null : effectiveOutcome,
+          taskResults: normalized.taskResults,
+          problem,
           finalResponse: wasCancelled ? null : response.summary.slice(0, 8_000),
           validation: wasCancelled
             ? []
@@ -1294,7 +1545,7 @@ export class DispatchService {
             ? []
             : response.risks.map((item) => item.slice(0, 1_000)).slice(0, 20),
           error: !wasCancelled
-            ? completionEvidenceError ??
+            ? problem?.message ??
               (effectiveOutcome === "failed"
                 ? response.summary.slice(0, 4_000)
                 : null)
@@ -1360,6 +1611,18 @@ export class DispatchService {
             failedAt,
           ),
           error: wasCancelled ? null : errorMessage(error).slice(0, 4_000),
+          problem: wasCancelled
+            ? null
+            : dispatchProblem(
+                "execution",
+                errorMessage(error).includes("invalid structured dispatch result")
+                  ? "invalid_agent_result"
+                  : "turn_failed",
+                "codex",
+                "confirmed",
+                errorMessage(error),
+                failedAt,
+              ),
           pendingFeedback: current.revisionNumber > 1
             ? uniqueFeedback(current.revisionFeedback, current.pendingFeedback)
             : current.pendingFeedback,
@@ -1399,6 +1662,14 @@ export class DispatchService {
       ) {
         this.store.updateDispatch({
           ...dispatch,
+          problem: dispatchProblem(
+            "recovery",
+            "turn_reconciliation_required",
+            "backlogsmith",
+            "uncertain",
+            "The previous session ended before the coding turn could be reconciled",
+            timestamp,
+          ),
           mergeStatus: "blocked",
           mergeDetail:
             "The previous session ended before the coding turn could be reconciled; its managed worktree was retained for inspection",
@@ -1418,6 +1689,15 @@ export class DispatchService {
           ...dispatch,
           error:
             `Managed worktree startup cleanup failed: ${errorMessage(error)}`.slice(0, 4_000),
+          problem: dispatchProblem(
+            "recovery",
+            "startup_cleanup_failed",
+            "backlogsmith",
+            "confirmed",
+            "Managed worktree startup cleanup failed",
+            timestamp,
+            errorMessage(error),
+          ),
           mergeStatus: "blocked",
           mergeDetail: unconfirmed
             ? "The unconfirmed coding turn is stopped, but managed worktree cleanup will be retried on the next launch"
@@ -1430,6 +1710,15 @@ export class DispatchService {
       const cleaned = dispatch.status === "failed"
         ? {
             ...dispatch,
+            problem: dispatchProblem(
+              "startup",
+              "start_rejected",
+              "codex",
+              "confirmed",
+              "The coding agent did not start; the unused worktree was removed",
+              timestamp,
+              dispatch.error,
+            ),
             mergeStatus: "unavailable" as const,
             mergeDetail:
               "Startup cleanup completed and the package can be retried",
@@ -1444,6 +1733,14 @@ export class DispatchService {
               "Stopped the unconfirmed coding turn and removed its unchanged managed worktree",
             ),
             error: "Codex start could not be confirmed",
+            problem: dispatchProblem(
+              "recovery",
+              "unconfirmed_start_stopped",
+              "backlogsmith",
+              "confirmed",
+              "The unconfirmed coding turn was stopped and its unchanged worktree was removed",
+              timestamp,
+            ),
             mergeStatus: "unavailable" as const,
             mergeDetail:
               "The unconfirmed coding turn was stopped and its unchanged managed worktree was removed",
@@ -1495,7 +1792,7 @@ export class DispatchService {
     ) {
       throw new Error("Wait for the current package turn to finish");
     }
-    if (dispatch.pendingFeedback.length === 0) {
+    if (dispatch.pendingFeedback.length === 0 && !options.allowEmptyFeedback) {
       throw new Error("There are no queued package changes");
     }
     if (
@@ -1513,12 +1810,15 @@ export class DispatchService {
         ...dispatch,
         revisionNumber: dispatch.revisionNumber + 1,
         revisionStartedAt: startedAt,
+        revisionContext: options.revisionContext ?? { kind: "user-change" },
         revisionFeedback: feedback,
         pendingFeedback: [],
         revisions: [...dispatch.revisions, archivedRevision],
         repositoryHead: options.repositoryHead ?? dispatch.repositoryHead,
         turnId: null,
         agentOutcome: null,
+        taskResults: [],
+        problem: null,
         finalResponse: null,
         validation: [],
         risks: [],
@@ -1531,7 +1831,9 @@ export class DispatchService {
       "starting",
       startedAt,
       "user",
-      `User requested package revision ${dispatch.revisionNumber + 1}`,
+      options.allowEmptyFeedback
+        ? `User continued package revision ${dispatch.revisionNumber + 1} in the existing worktree`
+        : `User requested package revision ${dispatch.revisionNumber + 1}`,
     );
     this.store.updateDispatch(starting);
     this.activeDispatches.set(dispatchId, starting);
@@ -1562,6 +1864,15 @@ export class DispatchService {
           ),
           threadId: error.threadId,
           error: errorMessage(error).slice(0, 4_000),
+          problem: dispatchProblem(
+            "startup",
+            "revision_start_uncertain",
+            "codex",
+            "uncertain",
+            "Codex may have started this package revision, but BacklogSmith could not confirm the turn",
+            this.now().toISOString(),
+            errorMessage(error),
+          ),
           mergeStatus: "unavailable" as const,
           mergeDetail:
             "Revision start confirmation was lost; close BacklogSmith before retrying this package",
@@ -1579,6 +1890,16 @@ export class DispatchService {
         pendingFeedback: uniqueFeedback(
           feedback,
           current?.pendingFeedback ?? [],
+        ),
+        error: errorMessage(error).slice(0, 4_000),
+        problem: dispatchProblem(
+          "startup",
+          "revision_start_rejected",
+          "codex",
+          "confirmed",
+          "The coding agent could not start the next package revision",
+          failedAt,
+          errorMessage(error),
         ),
         mergeStatus: "unavailable",
         mergeDetail: `Package revision could not start: ${errorMessage(error).slice(0, 2_000)}`,
@@ -1616,6 +1937,7 @@ export class DispatchService {
     return {
       number: dispatch.revisionNumber,
       repositoryHead: dispatch.repositoryHead,
+      context: dispatch.revisionContext,
       mergePreparation: dispatch.mergePreparation,
       feedback: dispatch.revisionFeedback,
       startedAt: dispatch.revisionStartedAt,
@@ -1626,6 +1948,8 @@ export class DispatchService {
       reasoningEffort: dispatch.reasoningEffort,
       status: dispatch.status,
       agentOutcome: dispatch.agentOutcome,
+      taskResults: dispatch.taskResults,
+      problem: dispatch.problem,
       finalResponse: dispatch.finalResponse,
       validation: dispatch.validation,
       risks: dispatch.risks,
@@ -1688,6 +2012,15 @@ export class DispatchService {
           requestedAt,
           `Could not inspect the managed worktree: ${errorMessage(error)}`,
         ),
+        problem: dispatchProblem(
+          "review",
+          "review_worktree_inspection_failed",
+          "git",
+          "confirmed",
+          "Independent review could not inspect the managed worktree",
+          requestedAt,
+          errorMessage(error),
+        ),
         mergeStatus: "unavailable",
         mergeDetail: "Independent review could not inspect the managed worktree",
         mergePreparation: null,
@@ -1733,6 +2066,7 @@ export class DispatchService {
     const running = {
       ...current,
       review: runningReview,
+      problem: null,
       mergeStatus: "unavailable" as const,
       mergeDetail: "Independent acceptance review is running",
       mergePreparation: null,
@@ -1751,6 +2085,15 @@ export class DispatchService {
         review: this.failedReview(
           runningReview,
           requestedAt,
+          errorMessage(error),
+        ),
+        problem: dispatchProblem(
+          "review",
+          "review_start_failed",
+          "codex",
+          "confirmed",
+          "Independent review failed to start",
+          failedAt,
           errorMessage(error),
         ),
         mergeDetail: "Independent review failed to start",
@@ -1821,6 +2164,7 @@ export class DispatchService {
           acceptedWorktreeFingerprint: null,
           error: null,
         },
+        problem: null,
         mergeStatus: "unavailable",
         mergeDetail: recommendation === "approve"
           ? "Independent review passed; user acceptance is required"
@@ -1837,6 +2181,15 @@ export class DispatchService {
           review: this.failedReview(
             current.review,
             current.review?.requestedAt ?? dispatch.review?.requestedAt ?? failedAt,
+            errorMessage(error),
+          ),
+          problem: dispatchProblem(
+            "review",
+            "review_failed",
+            "codex",
+            "confirmed",
+            "Independent review failed",
+            failedAt,
             errorMessage(error),
           ),
           mergeStatus: "unavailable",
@@ -1882,6 +2235,14 @@ export class DispatchService {
         mergeStatus: "unavailable",
         mergeDetail: "The review is stale because the managed worktree changed",
         mergePreparation: null,
+        problem: dispatchProblem(
+          "review",
+          "review_stale",
+          "git",
+          "confirmed",
+          "The managed worktree changed after review",
+          updatedAt,
+        ),
         updatedAt,
       });
       this.publish();

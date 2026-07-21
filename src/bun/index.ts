@@ -173,6 +173,7 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       resolveDispatchConflicts: (params) => applicationService.resolveDispatchConflicts(params),
       requestDispatchChanges: (params) =>
         applicationService.requestDispatchChanges(params),
+      continueDispatch: (params) => applicationService.continueDispatch(params),
       setDispatchCriterionVerification: (params) =>
         applicationService.setDispatchCriterionVerification(params),
       startConsultation: (params) => applicationService.startConsultation(params),

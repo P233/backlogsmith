@@ -9,9 +9,10 @@ import {
   GitMergeIcon,
   RefreshIcon,
   SearchList01Icon,
+  TerminalIcon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { effectiveReviewCriterionVerdict } from "../shared/rpc";
+import { deriveDispatchRecovery, effectiveReviewCriterionVerdict } from "../shared/rpc";
 import type {
   DispatchRecord,
   DispatchReviewCriterion,
@@ -19,7 +20,10 @@ import type {
   ReviewRecommendation,
 } from "../shared/rpc";
 import { AppIcon } from "./AppIcon";
-import { isDispatchRevisionRetryable } from "./package-view-model";
+import {
+  getDispatchTaskProgress,
+  isDispatchRevisionRetryable,
+} from "./package-view-model";
 
 const verdictLabels: Record<ReviewCriterionVerdict, string> = {
   passed: "Passed",
@@ -39,9 +43,11 @@ interface DispatchReviewViewProps {
   dispatch: DispatchRecord;
   onAccept: (dispatch: DispatchRecord) => Promise<void>;
   onBack: () => void;
+  onContinue: (dispatch: DispatchRecord) => Promise<void>;
   onDiscuss: (dispatch: DispatchRecord) => void;
   onMerge: (dispatch: DispatchRecord) => Promise<void>;
   onOpenThread: (dispatch: DispatchRecord) => Promise<void>;
+  onOpenWorktree: (dispatch: DispatchRecord) => Promise<void>;
   onReviewAgain: (dispatch: DispatchRecord) => Promise<void>;
   onResolveConflicts: (dispatch: DispatchRecord) => Promise<void>;
   onRetryRevision: (dispatch: DispatchRecord) => Promise<void>;
@@ -298,9 +304,11 @@ export function DispatchReviewView({
   dispatch,
   onAccept,
   onBack,
+  onContinue,
   onDiscuss,
   onMerge,
   onOpenThread,
+  onOpenWorktree,
   onReviewAgain,
   onResolveConflicts,
   onRetryRevision,
@@ -348,9 +356,14 @@ export function DispatchReviewView({
     ? dispatch.mergePreparation
     : null;
   const openThreadBusy = busyAction === `open-codex:${dispatch.id}`;
+  const continueBusy = busyAction === `continue-dispatch:${dispatch.id}`;
   const resolveConflictsBusy = busyAction === `resolve-conflicts:${dispatch.id}`;
   const retryRevisionBusy = busyAction === `request-changes:${dispatch.id}`;
   const revisionRetryable = isDispatchRevisionRetryable(dispatch);
+  const recovery = deriveDispatchRecovery(dispatch);
+  const continueable = recovery.kind === "continue_package" && !revisionRetryable;
+  const mergeRetryable = recovery.kind === "retry_merge";
+  const taskProgress = useMemo(() => getDispatchTaskProgress(dispatch), [dispatch]);
   const reviewEditable = review?.status === "completed" &&
     dispatch.pendingFeedback.length === 0 &&
     dispatch.mergeCommit === null &&
@@ -390,6 +403,16 @@ export function DispatchReviewView({
           Plan
         </button>
         <div className="bs-review__actions">
+          <button
+            className="bs-button bs-button--ghost"
+            type="button"
+            title="Open this package worktree in the system default terminal"
+            disabled={isBusy}
+            onClick={() => void onOpenWorktree(dispatch)}
+          >
+            <AppIcon icon={TerminalIcon} />
+            Open in Terminal
+          </button>
           {dispatch.threadId &&
               dispatch.status !== "starting" &&
               dispatch.status !== "running" &&
@@ -443,6 +466,17 @@ export function DispatchReviewView({
               {retryRevisionBusy ? "Retrying revision…" : "Retry revision"}
             </button>
           ) : null}
+          {continueable ? (
+            <button
+              className="bs-button bs-button--secondary"
+              type="button"
+              disabled={isBusy}
+              onClick={() => void onContinue(dispatch)}
+            >
+              <AppIcon icon={RefreshIcon} />
+              {continueBusy ? "Continuing…" : "Continue package"}
+            </button>
+          ) : null}
           {review?.status === "completed" && dispatch.pendingFeedback.length === 0 ? (
             <button
               className="bs-button bs-button--primary"
@@ -454,7 +488,7 @@ export function DispatchReviewView({
               {acceptBusy ? "Checking & merging…" : "Accept & merge"}
             </button>
           ) : null}
-          {review?.status === "accepted" && dispatch.mergeStatus === "ready" ? (
+          {review?.status === "accepted" && mergeRetryable ? (
             <button
               className="bs-button bs-button--primary"
               type="button"
@@ -502,8 +536,10 @@ export function DispatchReviewView({
           />
         </div>
         <div>
-          <span>Tasks verified</span>
-          <strong>{verifiedTaskCount} / {dispatch.items.length}</strong>
+          <span>{review ? "Tasks verified" : "Tasks complete"}</span>
+          <strong>
+            {review ? verifiedTaskCount : taskProgress.completed} / {dispatch.items.length}
+          </strong>
         </div>
         <div>
           <span>Criteria verified</span>
@@ -529,6 +565,33 @@ export function DispatchReviewView({
           <p>{review.error}</p>
         </div>
       ) : null}
+      {dispatch.problem ? (
+        <section className="bs-dispatch-problem" role="alert">
+          <header>
+            <span>{dispatch.problem.stage} issue</span>
+            <strong>{dispatch.problem.message}</strong>
+          </header>
+          <div>
+            <span>{taskProgress.completed} of {taskProgress.total} tasks complete</span>
+            {taskProgress.partial > 0 ? <span>{taskProgress.partial} partial</span> : null}
+            {taskProgress.unknown > 0 ? <span>{taskProgress.unknown} not reported</span> : null}
+          </div>
+          <p>
+            Existing changes remain in <strong>{dispatch.branch}</strong>. {dispatch.problem.stage ===
+                "merge"
+              ? "Use the merge recovery action above after resolving the reported Git state."
+              : dispatch.problem.stage === "review"
+                ? "Retry the independent review without rerunning implementation."
+                : "Continue in this package instead of starting a duplicate writer."}
+          </p>
+          {dispatch.problem.technicalDetail ? (
+            <details>
+              <summary>Technical details</summary>
+              <pre><code>{dispatch.problem.technicalDetail}</code></pre>
+            </details>
+          ) : null}
+        </section>
+      ) : null}
       {review?.status === "running" ? (
         <div className="bs-review__notice" data-status="running" aria-live="polite">
           <strong>Inspecting the worktree independently</strong>
@@ -547,6 +610,44 @@ export function DispatchReviewView({
               : "The queued feedback is ready to apply in this package worktree."}
           </p>
         </div>
+      ) : null}
+      {dispatch.taskResults.length > 0 && (!review || dispatch.problem) ? (
+        <section
+          className="bs-implementation-results"
+          aria-labelledby="implementation-results-heading"
+        >
+          <header>
+            <div>
+              <span className="bs-section-label">Execution report</span>
+              <h2 id="implementation-results-heading">Implementation progress</h2>
+            </div>
+            <span>{taskProgress.completed} / {taskProgress.total} complete</span>
+          </header>
+          <ol>
+            {dispatch.items.map((item, index) => {
+              const result = dispatch.taskResults.find(
+                (candidate) => candidate.planItemIndex === item.planItemIndex,
+              );
+              return (
+                <li
+                  key={item.planItemIndex}
+                  data-status={result?.implementation ?? "unknown"}
+                >
+                  <span>{String(index + 1).padStart(2, "0")}</span>
+                  <div>
+                    <strong>{item.title}</strong>
+                    <small>
+                      {result
+                        ? `${result.implementation.replace("_", " ")} · ${result.verification.replace("_", " ")}`
+                        : "Result unavailable"}
+                    </small>
+                    {result?.gaps.length ? <p>{result.gaps.join(" · ")}</p> : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
       ) : null}
       {conflictPreparation ? (
         <section className="bs-merge-conflicts" aria-labelledby="merge-conflicts-heading">

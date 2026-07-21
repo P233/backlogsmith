@@ -354,7 +354,9 @@ function App() {
     : null;
   const busyRevisionDispatchId = busyAction?.startsWith("request-changes:")
     ? busyAction.slice("request-changes:".length)
-    : null;
+    : busyAction?.startsWith("continue-dispatch:")
+      ? busyAction.slice("continue-dispatch:".length)
+      : null;
   const showIntegrationStatus = busyAction === "validation" ||
     validation?.overall === "running" ||
     validation?.overall === "warn" ||
@@ -760,6 +762,18 @@ function App() {
     await requestDispatchChanges(dispatch, "");
   }, [requestDispatchChanges]);
 
+  const continueDispatch = useCallback(async (dispatch: DispatchRecord) => {
+    setError(null);
+    setBusyAction(`continue-dispatch:${dispatch.id}`);
+    try {
+      setApplication(await desktopApi.continueDispatch(dispatch.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyAction(null);
+    }
+  }, []);
+
   const setDispatchCriterionVerification = useCallback(async (
     dispatch: DispatchRecord,
     criterionId: string,
@@ -961,9 +975,11 @@ function App() {
                 key={selectedReviewDispatch.id}
                 onAccept={acceptAndMergeDispatch}
                 onBack={closeReview}
+                onContinue={continueDispatch}
                 onDiscuss={discussDispatch}
                 onMerge={mergeDispatch}
                 onOpenThread={openCodexTask}
+                onOpenWorktree={openDispatchWorktree}
                 onReviewAgain={reviewDispatch}
                 onResolveConflicts={resolveDispatchConflicts}
                 onRetryRevision={retryDispatchRevision}
@@ -996,6 +1012,7 @@ function App() {
                         : null
                     }
                     onCancel={cancelDispatch}
+                    onContinue={continueDispatch}
                     onDispatch={dispatchPackage}
                     onInspect={inspectPackage}
                     onMerge={mergeDispatch}

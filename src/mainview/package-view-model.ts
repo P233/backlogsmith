@@ -17,6 +17,47 @@ export interface PackageViewModel {
   workPackage: WorkPackage;
 }
 
+export interface DispatchTaskProgress {
+  completed: number;
+  manualRequired: number;
+  partial: number;
+  total: number;
+  unknown: number;
+}
+
+export function getDispatchTaskProgress(
+  dispatch: Pick<DispatchRecord, "items" | "taskResults">,
+): DispatchTaskProgress {
+  const results = new Map(
+    dispatch.taskResults.map((result) => [result.planItemIndex, result]),
+  );
+  let completed = 0;
+  let manualRequired = 0;
+  let partial = 0;
+  let unknown = 0;
+  for (const item of dispatch.items) {
+    const result = results.get(item.planItemIndex);
+    if (!result || result.implementation === "unknown" ||
+      result.implementation === "not_started") {
+      unknown += 1;
+    } else if (result.implementation === "partial") {
+      partial += 1;
+    } else {
+      completed += 1;
+    }
+    if (result?.verification === "manual_required") {
+      manualRequired += 1;
+    }
+  }
+  return {
+    completed,
+    manualRequired,
+    partial,
+    total: dispatch.items.length,
+    unknown,
+  };
+}
+
 type CompletedDispatchCandidate = Pick<
   DispatchRecord,
   "baseWorktreeId" | "id" | "mergedAt" | "packageLogicalId"
@@ -82,7 +123,7 @@ export function isDispatchRevisionRetryable(
 export function getPackageDisplayState(
   dispatch: Pick<
     DispatchRecord,
-    "mergePreparation" | "mergeStatus" | "mergedAt" | "review" | "status"
+    "mergePreparation" | "mergeStatus" | "mergedAt" | "problem" | "review" | "status"
   > | undefined,
   dependenciesReady: boolean,
 ): PackageViewModel["displayState"] {
@@ -93,6 +134,9 @@ export function getPackageDisplayState(
   }
   if (dispatch.mergedAt) {
     return { label: "Merged", tone: "pass" };
+  }
+  if (dispatch.problem?.certainty === "uncertain") {
+    return { label: "Status uncertain", tone: "warn" };
   }
   if (
     dispatch.mergeStatus === "blocked" &&

@@ -16,6 +16,7 @@ import type { RegisteredProject } from "../src/bun/project-registry-service";
 import type { RepositoryContextSnapshot } from "../src/bun/repository-context";
 import { isDispatchRetryable } from "../src/shared/rpc";
 import type {
+  DispatchFeedback,
   DispatchRecord,
   PlanRecord,
   WorkPackage,
@@ -76,7 +77,19 @@ function workPackage(id: string, sourceTaskId: string): WorkPackage {
 }
 
 function succeeded(summary = "Implemented the package."): DispatchCompletion {
-  return { outcome: "succeeded", summary, validation: ["Tests passed"], risks: [] };
+  return {
+    outcome: "succeeded",
+    summary,
+    validation: ["Tests passed"],
+    risks: [],
+    taskResults: [{
+      planItemIndex: 0,
+      implementation: "completed",
+      verification: "passed",
+      evidence: ["Tests passed"],
+      gaps: [],
+    }],
+  };
 }
 
 function acceptedReview(
@@ -178,7 +191,7 @@ function storedDispatch(
   overrides: Partial<DispatchRecord> = {},
 ): DispatchRecord {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     id: crypto.randomUUID(),
     providerId: "test-agent",
     repositoryId,
@@ -192,9 +205,15 @@ function storedDispatch(
     packageLogicalId: workPackage.logicalId,
     packageTitle: workPackage.title,
     repositoryHead: plan.repositoryHead,
-    items: [],
+    items: workPackage.tasks.map((item, planItemIndex) => ({
+      planItemIndex,
+      title: item.title,
+      prompt: item.prompt,
+      acceptanceCriteria: item.acceptanceCriteria,
+    })),
     revisionNumber: 1,
     revisionStartedAt: "2026-07-15T14:30:00.000Z",
+    revisionContext: { kind: "implementation" },
     revisionFeedback: [],
     pendingFeedback: [],
     revisions: [],
@@ -206,6 +225,8 @@ function storedDispatch(
     reasoningEffort: null,
     status,
     agentOutcome: null,
+    taskResults: [],
+    problem: null,
     finalResponse: null,
     validation: [],
     risks: [],
@@ -279,6 +300,7 @@ function createService(
   let createCalls = 0;
   let mergeCalls = 0;
   let beginConflictResolutionCalls = 0;
+  let stageResolvedConflictsCalls = 0;
   let restoreConflictResolutionCalls = 0;
   let discardCalls = 0;
   let cleanupCalls = 0;
@@ -298,6 +320,9 @@ function createService(
   };
   let cleanupImplementation: (dispatch: DispatchRecord) => Promise<void> =
     async () => undefined;
+  let stageResolvedConflictsImplementation: () => Promise<void> = async () => {
+    hasUnresolvedConflicts = false;
+  };
   let mergeImplementation: (dispatch: DispatchRecord) => Promise<string> =
     async () => "merge123";
   const worktrees: DispatchWorktreeManager = {
@@ -352,6 +377,11 @@ function createService(
     prepareMerge: async () => prepareMergeResult,
     hasReviewableChanges: async () => hasReviewableChanges,
     hasUnresolvedConflicts: async () => hasUnresolvedConflicts,
+    stageResolvedConflicts: async () => {
+      stageResolvedConflictsCalls += 1;
+      await stageResolvedConflictsImplementation();
+    },
+    discardGeneratedArtifacts: async () => [],
     beginConflictResolution: async () => {
       beginConflictResolutionCalls += 1;
     },
@@ -383,12 +413,18 @@ function createService(
     getFinalizeCalls: () => finalizeCalls,
     getMergeCalls: () => mergeCalls,
     getBeginConflictResolutionCalls: () => beginConflictResolutionCalls,
+    getStageResolvedConflictsCalls: () => stageResolvedConflictsCalls,
     getRestoreConflictResolutionCalls: () => restoreConflictResolutionCalls,
     setHasReviewableChanges: (value: boolean) => {
       hasReviewableChanges = value;
     },
     setHasUnresolvedConflicts: (value: boolean) => {
       hasUnresolvedConflicts = value;
+    },
+    setStageResolvedConflictsImplementation: (
+      implementation: () => Promise<void>,
+    ) => {
+      stageResolvedConflictsImplementation = implementation;
     },
     setReviewFingerprint: (value: string) => {
       reviewFingerprint = value;
@@ -777,6 +813,7 @@ describe("DispatchService", () => {
       service,
       store,
       getBeginConflictResolutionCalls,
+      getStageResolvedConflictsCalls,
       getRestoreConflictResolutionCalls,
     } = createService(executor);
     store.recordDispatch(storedDispatch(plan.packages[0]!, "completed", {
@@ -813,6 +850,13 @@ describe("DispatchService", () => {
       revisionNumber: 2,
       repositoryHead: "abc123",
       status: "running",
+      revisionContext: {
+        kind: "conflict-resolution",
+        preparation: {
+          baseHead: "abc123",
+          conflicts: [{ path: "src/feature.ts" }],
+        },
+      },
       review: null,
       mergeStatus: "unavailable",
       mergePreparation: null,
@@ -834,10 +878,11 @@ describe("DispatchService", () => {
       review: { status: "completed", recommendation: "approve" },
       mergeStatus: "unavailable",
     });
+    expect(getStageResolvedConflictsCalls()).toBe(1);
     store.close();
   });
 
-  test("does not review a conflict revision while Git still has unmerged entries", async () => {
+  test("does not review a conflict revision when host staging fails", async () => {
     let finish!: (response: DispatchCompletion) => void;
     const completion = new Promise<DispatchCompletion>((resolve) => {
       finish = resolve;
@@ -855,8 +900,17 @@ describe("DispatchService", () => {
         completion,
       }),
     };
-    const { service, store, setHasUnresolvedConflicts } = createService(executor);
+    const {
+      service,
+      store,
+      getStageResolvedConflictsCalls,
+      setHasUnresolvedConflicts,
+      setStageResolvedConflictsImplementation,
+    } = createService(executor);
     setHasUnresolvedConflicts(true);
+    setStageResolvedConflictsImplementation(async () => {
+      throw new Error("Git still reports unresolved entries");
+    });
     store.recordDispatch(storedDispatch(plan.packages[0]!, "completed", {
       id: firstDispatchId,
       threadId: "thread-1",
@@ -894,11 +948,16 @@ describe("DispatchService", () => {
     expect(store.getDispatch(firstDispatchId)).toMatchObject({
       status: "failed",
       review: null,
-      error: "Codex reported success but Git still has unresolved merge conflicts",
+      problem: {
+        code: "conflict_staging_failed",
+        stage: "validation",
+      },
+      error: expect.stringContaining("BacklogSmith could not stage the resolved conflicts"),
       pendingFeedback: [{
         content: expect.stringContaining("Resolve this package against base"),
       }],
     });
+    expect(getStageResolvedConflictsCalls()).toBe(1);
     store.close();
   });
 
@@ -1011,6 +1070,105 @@ describe("DispatchService", () => {
       review: null,
     });
     expect(reviewStarts).toBe(0);
+    store.close();
+  });
+
+  test("rejects a reported success when any package task remains incomplete", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve({
+          outcome: "succeeded",
+          summary: "Only part of the package was implemented.",
+          validation: ["Focused tests passed for the completed portion"],
+          risks: ["The remaining task is incomplete"],
+          taskResults: [{
+            planItemIndex: 0,
+            implementation: "partial",
+            verification: "passed",
+            evidence: ["Focused tests passed"],
+            gaps: ["The remaining behavior is not implemented"],
+          }],
+        }),
+      }),
+    };
+    const { service, store } = createService(executor);
+    const failed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.status === "failed") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
+    await failed;
+
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "failed",
+      agentOutcome: "failed",
+      problem: {
+        stage: "execution",
+        code: "incomplete_package",
+      },
+      taskResults: [{
+        planItemIndex: 0,
+        implementation: "partial",
+      }],
+      review: null,
+    });
+    store.close();
+  });
+
+  test("allows manual-only verification to proceed to independent review", async () => {
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve({
+          outcome: "succeeded",
+          summary: "Implemented the package; rendered verification remains manual.",
+          validation: ["Automated checks passed"],
+          risks: ["Rendered behavior needs manual verification"],
+          taskResults: [{
+            planItemIndex: 0,
+            implementation: "completed",
+            verification: "manual_required",
+            evidence: ["Automated checks passed"],
+            gaps: ["Rendered behavior was not observed"],
+          }],
+        }),
+      }),
+    };
+    const { service, store } = createService(executor);
+    const reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
+    await reviewed;
+
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "completed",
+      agentOutcome: "succeeded",
+      problem: null,
+      taskResults: [{
+        implementation: "completed",
+        verification: "manual_required",
+      }],
+      review: { status: "completed" },
+    });
     store.close();
   });
 
@@ -1159,6 +1317,138 @@ describe("DispatchService", () => {
         criterion: "Also keep the retry action disabled until completion.",
       }),
     ]);
+    store.close();
+  });
+
+  test("continues a failed package in the same worktree and thread without fake feedback", async () => {
+    const receivedFeedback: DispatchFeedback[][] = [];
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("The initial executor is not used");
+      },
+      revise: async ({ dispatch, feedback }) => {
+        receivedFeedback.push(feedback);
+        expect(dispatch.worktreePath).toBe("/repo");
+        return {
+          threadId: "thread-1",
+          turnId: "turn-2",
+          model: "test-model",
+          completion: Promise.resolve(succeeded("Completed the remaining package work.")),
+        };
+      },
+    };
+    const { service, store } = createService(executor);
+    store.recordDispatch(storedDispatch(plan.packages[0]!, "failed", {
+      id: firstDispatchId,
+      threadId: "thread-1",
+      turnId: "turn-1",
+      mergeStatus: "blocked",
+      problem: {
+        stage: "execution",
+        code: "agent_failed",
+        source: "codex",
+        certainty: "confirmed",
+        message: "The first turn failed",
+        technicalDetail: null,
+        occurredAt: "2026-07-15T14:45:00.000Z",
+      },
+    }));
+    const reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+
+    await service.continuePackage({ dispatchId: firstDispatchId });
+    await reviewed;
+
+    expect(receivedFeedback).toEqual([[]]);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 2,
+      revisionContext: { kind: "implementation" },
+      revisionFeedback: [],
+      problem: null,
+      review: { status: "completed" },
+    });
+    store.close();
+  });
+
+  test("preserves prepared conflict ownership when continuing a blocked legacy revision", async () => {
+    let finish!: (response: DispatchCompletion) => void;
+    const completion = new Promise<DispatchCompletion>((resolve) => {
+      finish = resolve;
+    });
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => {
+        throw new Error("The initial executor is not used");
+      },
+      revise: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-5",
+        model: "test-model",
+        completion,
+      }),
+    };
+    const { service, store, getStageResolvedConflictsCalls } = createService(executor);
+    const preparation = {
+      baseHead: "abc123",
+      packageHead: "def456",
+      mergeBase: "abc123",
+      checkedAt: "2026-07-15T14:58:00.000Z",
+      conflicts: [{
+        path: ".serena/project.yml",
+        kind: "Both added",
+        baseDiff: "base diff",
+        packageDiff: "package diff",
+        conflictDiff: "combined diff",
+      }],
+      truncated: false,
+    };
+    store.recordDispatch(storedDispatch(plan.packages[0]!, "blocked", {
+      id: firstDispatchId,
+      threadId: "thread-1",
+      turnId: "turn-4",
+      agentOutcome: "blocked",
+      revisionContext: { kind: "conflict-resolution", preparation },
+      problem: {
+        stage: "execution",
+        code: "agent_blocked",
+        source: "environment",
+        certainty: "confirmed",
+        message: "Codex could not stage the prepared conflict",
+        technicalDetail: null,
+        occurredAt: "2026-07-15T14:59:00.000Z",
+      },
+    }));
+
+    await service.continuePackage({ dispatchId: firstDispatchId });
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      revisionNumber: 2,
+      revisionContext: { kind: "conflict-resolution", preparation },
+      status: "running",
+    });
+
+    const reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    finish(succeeded("Resolved the prepared conflict contents."));
+    await reviewed;
+
+    expect(getStageResolvedConflictsCalls()).toBe(1);
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      problem: null,
+      review: { status: "completed" },
+    });
     store.close();
   });
 
@@ -1425,6 +1715,13 @@ describe("DispatchService", () => {
                   summary: "The requested revision failed.",
                   validation: [],
                   risks: ["Retry is required"],
+                  taskResults: [{
+                    planItemIndex: 0,
+                    implementation: "partial",
+                    verification: "failed",
+                    evidence: [],
+                    gaps: ["Retry is required"],
+                  }],
                 }
               : succeeded("Applied the preserved feedback."),
           ),
@@ -2038,6 +2335,13 @@ describe("DispatchService", () => {
           summary: "A required signing credential is unavailable.",
           validation: ["Unit tests passed"],
           risks: ["Signing remains unverified"],
+          taskResults: [{
+            planItemIndex: 0,
+            implementation: "partial",
+            verification: "manual_required",
+            evidence: ["Unit tests passed"],
+            gaps: ["Signing credential is unavailable"],
+          }],
         }),
       }),
     };

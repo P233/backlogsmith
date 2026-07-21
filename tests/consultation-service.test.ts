@@ -69,7 +69,7 @@ const secondResponse: ConsultationResponse = {
 
 function dispatch(status: DispatchRecord["status"] = "completed"): DispatchRecord {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     id: "48f60b2f-0535-49aa-805d-171e9863be27",
     providerId: "codex",
     repositoryId,
@@ -86,6 +86,7 @@ function dispatch(status: DispatchRecord["status"] = "completed"): DispatchRecor
     items: [],
     revisionNumber: 1,
     revisionStartedAt: "2026-07-18T10:00:00.000Z",
+    revisionContext: { kind: "implementation" },
     revisionFeedback: [],
     pendingFeedback: [],
     revisions: [],
@@ -97,6 +98,8 @@ function dispatch(status: DispatchRecord["status"] = "completed"): DispatchRecor
     reasoningEffort: "medium",
     status,
     agentOutcome: status === "completed" ? "succeeded" : null,
+    taskResults: [],
+    problem: null,
     finalResponse: null,
     validation: [],
     risks: [],

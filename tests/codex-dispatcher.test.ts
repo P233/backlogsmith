@@ -78,7 +78,7 @@ const plan: PlanRecord = {
 };
 
 const dispatch: DispatchRecord = {
-  schemaVersion: 5,
+  schemaVersion: 6,
   id: "d4978442-f4bd-43ad-8db2-69784a84990f",
   providerId: "codex",
   repositoryId: project.repositoryId,
@@ -111,6 +111,9 @@ const dispatch: DispatchRecord = {
   reasoningEffort: EXECUTION_EFFORT,
   status: "starting",
   agentOutcome: null,
+  revisionContext: { kind: "user-change" },
+  taskResults: [],
+  problem: null,
   finalResponse: null,
   validation: [],
   risks: [],
@@ -230,6 +233,13 @@ describe("CodexDispatcher", () => {
             summary: "Implemented and verified the package.",
             validation: ["bun test passed"],
             risks: [],
+            taskResults: [{
+              packageOrder: 1,
+              implementation: "completed",
+              verification: "passed",
+              evidence: ["bun test passed"],
+              gaps: [],
+            }],
           })),
         };
       },
@@ -294,6 +304,13 @@ describe("CodexDispatcher", () => {
       summary: "Implemented and verified the package.",
       validation: ["bun test passed"],
       risks: [],
+      taskResults: [{
+        planItemIndex: 0,
+        implementation: "completed",
+        verification: "passed",
+        evidence: ["bun test passed"],
+        gaps: [],
+      }],
     });
   });
 
@@ -366,6 +383,13 @@ describe("CodexDispatcher", () => {
             summary: "Applied and verified the requested changes.",
             validation: ["bun test passed"],
             risks: [],
+            taskResults: [{
+              packageOrder: 1,
+              implementation: "completed",
+              verification: "passed",
+              evidence: ["bun test passed"],
+              gaps: [],
+            }],
           })),
         };
       },
@@ -397,6 +421,88 @@ describe("CodexDispatcher", () => {
     await expect(execution.completion).resolves.toMatchObject({
       outcome: "succeeded",
     });
+  });
+
+  test("tells conflict revisions to leave Git staging to BacklogSmith", async () => {
+    let receivedPrompt = "";
+    const dispatcher = new CodexDispatcher({
+      startWorkspaceTurn: async () => {
+        throw new Error("Unexpected initial turn");
+      },
+      startWorkspaceFollowupTurn: async (
+        _command,
+        threadId,
+        _cwd,
+        _model,
+        _reasoningEffort,
+        prompt,
+      ) => {
+        receivedPrompt = prompt;
+        return {
+          threadId,
+          turnId: "turn-conflict",
+          model: EXECUTION_MODEL,
+          completion: Promise.resolve(JSON.stringify({
+            outcome: "succeeded",
+            summary: "Resolved the prepared conflict contents.",
+            validation: ["bun test passed"],
+            risks: [],
+            taskResults: [{
+              packageOrder: 1,
+              implementation: "completed",
+              verification: "passed",
+              evidence: ["bun test passed"],
+              gaps: [],
+            }],
+          })),
+        };
+      },
+      appendReadableReportTurn: async () => {
+        throw new Error("Unexpected presentation turn");
+      },
+      interruptWorkspaceTurn: async () => undefined,
+    }, async () => ({
+      command: "fake-codex",
+      source: "path",
+      version: "test",
+      warning: null,
+    }));
+    const conflictDispatch: DispatchRecord = {
+      ...dispatch,
+      revisionContext: {
+        kind: "conflict-resolution",
+        preparation: {
+          baseHead: "def456",
+          packageHead: "abc123",
+          mergeBase: "abc123",
+          checkedAt: "2026-07-16T13:00:00.000Z",
+          conflicts: [{
+            path: "src/index.ts",
+            kind: "Both modified",
+            baseDiff: "base diff",
+            packageDiff: "package diff",
+            conflictDiff: "combined diff",
+          }],
+          truncated: false,
+        },
+      },
+    };
+
+    const execution = await dispatcher.revise({
+      onActivity: () => undefined,
+      dispatch: conflictDispatch,
+      feedback: [{
+        id: "7d438930-604f-4bb5-949b-6d1e9f6d52c0",
+        content: "Resolve and stage every conflict.",
+        requestedAt: "2026-07-16T13:00:00.000Z",
+      }],
+    });
+
+    expect(receivedPrompt).toContain("do not stage files or modify Git metadata");
+    expect(receivedPrompt).toContain("BacklogSmith will stage exactly the prepared conflict paths");
+    expect(receivedPrompt).toContain("telling you to stage resolved files is superseded");
+    expect(receivedPrompt).toContain("Do not stage, unstage, commit");
+    await expect(execution.completion).resolves.toMatchObject({ outcome: "succeeded" });
   });
 
   test("prepares a human-readable report in the existing package thread", async () => {
@@ -440,6 +546,13 @@ describe("CodexDispatcher", () => {
       finalResponse: "Implemented and verified the package.",
       validation: ["bun test passed"],
       risks: ["Manual visual verification remains"],
+      taskResults: [{
+        planItemIndex: 0,
+        implementation: "completed",
+        verification: "passed",
+        evidence: ["bun test passed"],
+        gaps: [],
+      }],
     });
 
     expect(received).toEqual([{
@@ -455,6 +568,10 @@ describe("CodexDispatcher", () => {
 ## Summary
 
 Implemented and verified the package.
+
+## Tasks
+
+- Implement behavior: completed · passed
 
 ## Validation
 

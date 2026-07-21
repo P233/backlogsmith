@@ -21,7 +21,7 @@ const foreignWorktreeId = "7953b805-cc27-4296-8071-a04eb7729de1";
 
 function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     id: dispatchId,
     providerId: "test-agent",
     repositoryId,
@@ -38,6 +38,7 @@ function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord
     items: [],
     revisionNumber: 1,
     revisionStartedAt: "2026-07-15T13:30:00.000Z",
+    revisionContext: { kind: "implementation" },
     revisionFeedback: [],
     pendingFeedback: [],
     revisions: [],
@@ -48,6 +49,8 @@ function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord
     reasoningEffort: "medium",
     status: "failed",
     agentOutcome: null,
+    taskResults: [],
+    problem: null,
     finalResponse: null,
     validation: [],
     risks: [],
@@ -219,6 +222,8 @@ describe("ApplicationService", () => {
       prepareMerge: async () => ({ status: "blocked", detail: "not used" }),
       hasReviewableChanges: async () => false,
       hasUnresolvedConflicts: async () => false,
+      stageResolvedConflicts: async () => undefined,
+      discardGeneratedArtifacts: async () => [],
       beginConflictResolution: async () => undefined,
       restoreConflictResolution: async () => undefined,
       finalize: async () => ({ status: "blocked", detail: "not used" }),

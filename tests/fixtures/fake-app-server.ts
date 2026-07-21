@@ -185,8 +185,8 @@ function handle(value: unknown): void {
     const isWorkspace =
       params.ephemeral === false &&
       params.sandbox === "workspace-write" &&
-      params.developerInstructions?.includes("leave the validated changes uncommitted") === true &&
-      params.developerInstructions.includes("never commit, push, or merge");
+      params.developerInstructions?.includes("leave the Git index unchanged") === true &&
+      params.developerInstructions.includes("never stage, unstage, commit, push, or merge");
     const isConsultation =
       params.ephemeral === false &&
       params.sandbox === "read-only" &&

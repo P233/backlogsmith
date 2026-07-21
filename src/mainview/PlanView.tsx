@@ -13,7 +13,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { memo, useMemo, useState } from "react";
 import {
-  isDispatchRetryable,
+  deriveDispatchRecovery,
   type DispatchRecord,
   type PlanRecord,
   type PlanningState,
@@ -22,6 +22,7 @@ import {
 import { currentDispatchActivity } from "./dispatch-activity";
 import { AppIcon } from "./AppIcon";
 import {
+  getDispatchTaskProgress,
   isDispatchRevisionRetryable,
   type PackageViewModel,
 } from "./package-view-model";
@@ -33,6 +34,7 @@ interface PlanViewProps {
   busyRevisionDispatchId: string | null;
   inspectedPackageLogicalId: string | null;
   onCancel: (dispatch: DispatchRecord) => Promise<void>;
+  onContinue: (dispatch: DispatchRecord) => Promise<void>;
   onDispatch: (workPackage: WorkPackage) => void;
   onInspect: (workPackage: WorkPackage) => void;
   onMerge: (dispatch: DispatchRecord) => Promise<void>;
@@ -53,6 +55,7 @@ export const PlanView = memo(function PlanView({
   busyRevisionDispatchId,
   inspectedPackageLogicalId,
   onCancel,
+  onContinue,
   onDispatch,
   onInspect,
   onMerge,
@@ -215,13 +218,21 @@ export const PlanView = memo(function PlanView({
             dispatch?.status === "running" ||
             dispatch?.status === "cancelling";
           const currentActivity = dispatch ? currentDispatchActivity(dispatch) : null;
-          const retryable = dispatch ? isDispatchRetryable(dispatch) : false;
+          const recovery = dispatch ? deriveDispatchRecovery(dispatch) : null;
+          const retryable = recovery?.kind === "retry_dispatch";
+          const continueable = recovery?.kind === "continue_package";
           const revisionRetryable = dispatch
             ? isDispatchRevisionRetryable(dispatch)
             : false;
           const readyToMerge = dispatch?.mergeStatus === "ready";
+          const mergeRetryable = recovery?.kind === "retry_merge";
           const reviewAvailable = active || Boolean(dispatch?.threadId);
-          const alreadyDispatched = dispatch && !retryable && !revisionRetryable;
+          const alreadyDispatched = dispatch &&
+            !retryable &&
+            !continueable &&
+            !mergeRetryable &&
+            !revisionRetryable;
+          const taskProgress = dispatch ? getDispatchTaskProgress(dispatch) : null;
           const inspected = inspectedPackageLogicalId === workPackage.logicalId;
           const dependencyTitles = workPackage.dependsOn.map(
             (id) => packageTitleById.get(id) ?? id,
@@ -234,23 +245,29 @@ export const PlanView = memo(function PlanView({
                 ? "Dispatch"
                 : revisionRetryable
                   ? "Retry revision"
+                  : continueable
+                    ? "Continue package"
                   : retryable
-                    ? "Retry"
+                    ? "Retry dispatch"
                     : dispatch.mergedAt
                       ? "Merged"
-                      : readyToMerge
-                        ? "Merge"
+                      : readyToMerge || mergeRetryable
+                        ? recovery?.label ?? "Merge"
                         : "Dispatched";
           const primaryActionIcon = !dispatch
             ? Rocket01Icon
             : revisionRetryable
               ? RefreshIcon
+              : continueable
+                ? RefreshIcon
               : retryable
                 ? RefreshIcon
                 : dispatch.mergedAt
                   ? CheckmarkCircle02Icon
                   : readyToMerge
                     ? GitMergeIcon
+                    : mergeRetryable
+                      ? GitMergeIcon
                     : CheckmarkCircle02Icon;
 
           return (
@@ -307,6 +324,14 @@ export const PlanView = memo(function PlanView({
                           ? currentActivity.title
                           : dispatch.mergeDetail}
                       </span>
+                      {taskProgress && dispatch.taskResults.length > 0 ? (
+                        <span>
+                          {taskProgress.completed} of {taskProgress.total} tasks complete
+                          {taskProgress.partial > 0
+                            ? ` · ${taskProgress.partial} partial`
+                            : ""}
+                        </span>
+                      ) : null}
                     </div>
                     <div className="bs-package__run-actions">
                       <button
@@ -369,25 +394,28 @@ export const PlanView = memo(function PlanView({
                       active ||
                       (
                         !revisionRetryable &&
+                        !continueable &&
                         (
-                          (Boolean(alreadyDispatched) && !readyToMerge) ||
+                          (Boolean(alreadyDispatched) && !readyToMerge && !mergeRetryable) ||
                           !dependenciesReady ||
                           plan.repositoryDirty
                         )
                       )
                     }
                     onClick={() => {
-                      if (dispatch && readyToMerge) {
+                      if (dispatch && (readyToMerge || mergeRetryable)) {
                         void onMerge(dispatch);
                       } else if (dispatch && revisionRetryable) {
                         void onRetryRevision(dispatch);
+                      } else if (dispatch && continueable) {
+                        void onContinue(dispatch);
                       } else {
                         onDispatch(workPackage);
                       }
                     }}
                   >
                     <AppIcon icon={primaryActionIcon} />
-                    <span>{dispatch && readyToMerge ? "Merge" : dispatchLabel}</span>
+                    <span>{dispatchLabel}</span>
                   </button>
                   {dispatch && reviewAvailable ? (
                     <button

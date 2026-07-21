@@ -79,6 +79,8 @@ export const desktopApi = {
     requests().resolveDispatchConflicts({ dispatchId }),
   requestDispatchChanges: (dispatchId: string, content: string) =>
     requests().requestDispatchChanges({ dispatchId, content }),
+  continueDispatch: (dispatchId: string) =>
+    requests().continueDispatch({ dispatchId }),
   setDispatchCriterionVerification: (
     dispatchId: string,
     criterionId: string,
