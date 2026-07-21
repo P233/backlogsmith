@@ -2,12 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { ProjectDiscoveryService } from "../src/bun/project-discovery-service";
 
 describe("ProjectDiscoveryService", () => {
-  test("resolves Codex history to unique readable Git roots", async () => {
+  test("resolves Codex history to unique repositories instead of linked worktrees", async () => {
     const client = {
       listWorkspaceHistory: async () => [
+        { cwd: "/repo-feature/src", originUrl: "git@example.com:repo.git", updatedAt: 30 },
         { cwd: "/repo/src", originUrl: "git@example.com:repo.git", updatedAt: 20 },
         { cwd: "/repo", originUrl: "git@example.com:repo.git", updatedAt: 10 },
-        { cwd: "/missing", originUrl: null, updatedAt: 30 },
+        { cwd: "/missing", originUrl: null, updatedAt: 40 },
       ],
     };
     const service = new ProjectDiscoveryService(client, {
@@ -18,7 +19,9 @@ describe("ProjectDiscoveryService", () => {
         return {
           path,
           kind: "git",
-          gitRoot: "/repo",
+          gitRoot: path.startsWith("/repo-feature") ? "/repo-feature" : "/repo",
+          commonDirectory: "/repo/.git",
+          mainWorktreeRoot: "/repo",
           branch: "main",
           head: "abc123",
           dirty: false,
@@ -37,7 +40,7 @@ describe("ProjectDiscoveryService", () => {
         path: "/repo",
         name: "repo",
         originUrl: "git@example.com:repo.git",
-        lastUsedAt: "1970-01-01T00:00:20.000Z",
+        lastUsedAt: "1970-01-01T00:00:30.000Z",
       },
     ]);
   });
@@ -73,6 +76,8 @@ describe("ProjectDiscoveryService", () => {
           path,
           kind: "git",
           gitRoot: path,
+          commonDirectory: `${path}/.git`,
+          mainWorktreeRoot: path,
           branch: "main",
           head: "abc123",
           dirty: false,

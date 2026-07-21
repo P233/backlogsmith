@@ -9,11 +9,11 @@ try {
   let requestedRepositoryFound: boolean | null = null;
   if (requestedPath) {
     const requested = await probeProject(requestedPath);
-    if (requested.kind !== "git" || !requested.gitRoot) {
+    if (requested.kind !== "git" || !requested.mainWorktreeRoot) {
       throw new Error("The validation path is not a readable Git repository");
     }
     requestedRepositoryFound = projects.some(
-      (project) => project.path === requested.gitRoot,
+      (project) => project.path === requested.mainWorktreeRoot,
     );
   }
   console.log(JSON.stringify({

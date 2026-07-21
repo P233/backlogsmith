@@ -5,9 +5,20 @@ export interface ProjectProbeResult {
   path: string;
   kind: "git" | "directory";
   gitRoot: string | null;
+  commonDirectory: string | null;
+  mainWorktreeRoot: string | null;
   branch: string | null;
   head: string | null;
   dirty: boolean | null;
+}
+
+function firstWorktreeRoot(output: string): string | null {
+  for (const field of output.split("\0")) {
+    if (field.startsWith("worktree ")) {
+      return field.slice("worktree ".length);
+    }
+  }
+  return null;
 }
 
 async function runGit(projectPath: string, args: string[]): Promise<string> {
@@ -39,16 +50,25 @@ export async function probeProject(inputPath: string): Promise<ProjectProbeResul
   }
 
   try {
-    const gitRoot = await runGit(projectPath, ["rev-parse", "--show-toplevel"]);
-    const [branch, head, status] = await Promise.all([
-      runGit(projectPath, ["branch", "--show-current"]),
-      runGit(projectPath, ["rev-parse", "HEAD"]),
-      runGit(projectPath, ["status", "--porcelain=v1"]),
-    ]);
+    const [gitRoot, commonDirectory, worktreeList, branch, head, status] =
+      await Promise.all([
+        runGit(projectPath, ["rev-parse", "--show-toplevel"]),
+        runGit(projectPath, [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-common-dir",
+        ]),
+        runGit(projectPath, ["worktree", "list", "--porcelain", "-z"]),
+        runGit(projectPath, ["branch", "--show-current"]),
+        runGit(projectPath, ["rev-parse", "HEAD"]),
+        runGit(projectPath, ["status", "--porcelain=v1"]),
+      ]);
     return {
       path: projectPath,
       kind: "git",
       gitRoot,
+      commonDirectory,
+      mainWorktreeRoot: firstWorktreeRoot(worktreeList) ?? gitRoot,
       branch: branch || "detached",
       head,
       dirty: status.length > 0,
@@ -58,6 +78,8 @@ export async function probeProject(inputPath: string): Promise<ProjectProbeResul
       path: projectPath,
       kind: "directory",
       gitRoot: null,
+      commonDirectory: null,
+      mainWorktreeRoot: null,
       branch: null,
       head: null,
       dirty: null,

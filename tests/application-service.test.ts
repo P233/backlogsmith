@@ -81,6 +81,8 @@ describe("ApplicationService", () => {
           path,
           kind: "git",
           gitRoot: "/repo",
+          commonDirectory: "/repo/.git",
+          mainWorktreeRoot: "/repo",
           branch: "main",
           head: "abc123",
           dirty: false,

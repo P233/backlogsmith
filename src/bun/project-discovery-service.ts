@@ -15,6 +15,11 @@ interface WorkspaceHistorySource {
   listWorkspaceHistory(command: string): Promise<CodexWorkspaceHistoryItem[]>;
 }
 
+interface ResolvedHistoryProject {
+  repositoryKey: string;
+  project: DiscoveredProject;
+}
+
 const PROBE_CONCURRENCY = 8;
 
 async function mapConcurrent<T, R>(
@@ -59,13 +64,13 @@ export class ProjectDiscoveryService {
       PROBE_CONCURRENCY,
       (item) => this.resolveHistoryItem(item),
     );
-    for (const project of resolved) {
-      if (!project) {
+    for (const item of resolved) {
+      if (!item) {
         continue;
       }
-      const previous = projects.get(project.path);
-      if (!previous || project.lastUsedAt > previous.lastUsedAt) {
-        projects.set(project.path, project);
+      const previous = projects.get(item.repositoryKey);
+      if (!previous || item.project.lastUsedAt > previous.lastUsedAt) {
+        projects.set(item.repositoryKey, item.project);
       }
     }
     return [...projects.values()].sort((left, right) =>
@@ -75,17 +80,24 @@ export class ProjectDiscoveryService {
 
   private async resolveHistoryItem(
     item: CodexWorkspaceHistoryItem,
-  ): Promise<DiscoveredProject | null> {
+  ): Promise<ResolvedHistoryProject | null> {
     try {
       const result = await this.probe(item.cwd);
-      if (result.kind !== "git" || !result.gitRoot) {
+      if (
+        result.kind !== "git" ||
+        !result.commonDirectory ||
+        !result.mainWorktreeRoot
+      ) {
         return null;
       }
       return {
-        path: result.gitRoot,
-        name: basename(result.gitRoot),
-        originUrl: item.originUrl,
-        lastUsedAt: new Date(item.updatedAt * 1_000).toISOString(),
+        repositoryKey: result.commonDirectory,
+        project: {
+          path: result.mainWorktreeRoot,
+          name: basename(result.mainWorktreeRoot),
+          originUrl: item.originUrl,
+          lastUsedAt: new Date(item.updatedAt * 1_000).toISOString(),
+        },
       };
     } catch {
       return null;
