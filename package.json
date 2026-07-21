@@ -23,6 +23,8 @@
     "check": "bun run lint && bun run typecheck && bun run test && bun run build:web"
   },
   "dependencies": {
+    "@hugeicons/core-free-icons": "^4.2.2",
+    "@hugeicons/react": "^1.1.9",
     "electrobun": "1.18.1",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",

@@ -41,6 +41,7 @@ describe("inspectRepository", () => {
       const result = await inspectRepository(linked);
       const canonicalRepository = await realpath(repository);
       const canonicalLinked = await realpath(linked);
+      expect(result.name).toBe("project");
       expect(result.selectedRoot).toBe(canonicalLinked);
       expect(result.worktrees).toHaveLength(2);
       expect(result.worktrees.find((worktree) => worktree.root === canonicalRepository)).toMatchObject({

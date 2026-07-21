@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type {
   AgentOutcome,
+  DispatchActivityEvent,
   DispatchFeedback,
   DispatchRecord,
   DispatchRevision,
@@ -11,12 +12,17 @@ import type {
   MergeStatus,
   PlanRecord,
   ReviewCriterionVerdict,
+  ReviewGapKind,
   ReviewRecommendation,
   WorkPackage,
   WorktreeContext,
   WorkspaceSnapshot,
 } from "../shared/rpc";
-import { isDispatchRetryable } from "../shared/rpc";
+import {
+  deriveReviewRecommendation,
+  isDispatchRetryable,
+  settleDispatchActivity,
+} from "../shared/rpc";
 import type { AppStore } from "./app-store";
 import {
   dispatchCriterionDefinitions,
@@ -36,17 +42,32 @@ const startDispatchSchema = z.object({
   packageId: z.string().trim().min(1).max(64),
 });
 const dispatchMutationSchema = z.object({ dispatchId: z.string().uuid() });
+const ACTIVE_DISPATCH_STATUSES = new Set<DispatchStatus>([
+  "starting",
+  "running",
+  "cancelling",
+]);
 const requestChangesSchema = dispatchMutationSchema.extend({
   content: z.string().trim().max(20_000),
 });
+const setCriterionVerificationSchema = dispatchMutationSchema.extend({
+  criterionId: z.string().trim().min(1).max(256),
+  evidence: z.string().trim().max(2_000),
+  verdict: z.enum(["passed", "failed"]).nullable(),
+}).refine(
+  (value) => value.verdict === null || value.evidence.length > 0,
+  { message: "Describe what you verified", path: ["evidence"] },
+);
 
 export interface DispatchExecutorInput {
+  onActivity: (activity: DispatchActivityUpdate) => void;
   project: WorktreeContext;
   plan: PlanRecord;
   workPackage: WorkPackage;
 }
 
 export interface DispatchRevisionExecutorInput {
+  onActivity: (activity: DispatchActivityUpdate) => void;
   dispatch: DispatchRecord;
   feedback: DispatchFeedback[];
 }
@@ -56,6 +77,15 @@ export interface DispatchExecution {
   turnId: string;
   model: string;
   completion: Promise<DispatchCompletion>;
+}
+
+export interface DispatchActivityUpdate {
+  at: string;
+  detail: string | null;
+  id: string;
+  kind: DispatchActivityEvent["kind"];
+  status: DispatchActivityEvent["status"];
+  title: string;
 }
 
 export interface DispatchCompletion {
@@ -71,6 +101,7 @@ export interface DispatchExecutor {
   prepare?(): Promise<void>;
   start(input: DispatchExecutorInput): Promise<DispatchExecution>;
   revise?(input: DispatchRevisionExecutorInput): Promise<DispatchExecution>;
+  prepareThreadForViewing?(dispatch: DispatchRecord): Promise<void>;
   cancel?(threadId: string, turnId: string): Promise<void>;
 }
 
@@ -90,6 +121,7 @@ export interface ReviewCriterionResult {
   verdict: ReviewCriterionVerdict;
   evidence: string[];
   gap: string | null;
+  gapKind: ReviewGapKind | null;
 }
 
 export interface DispatchReviewCompletion {
@@ -130,6 +162,9 @@ export interface DispatchWorktreeManager {
   ): Promise<void>;
   cleanupPersisted(dispatch: DispatchRecord): Promise<void>;
   evaluate(dispatch: DispatchRecord): Promise<{ detail: string; status: MergeStatus }>;
+  hasReviewableChanges(
+    dispatch: Pick<DispatchRecord, "worktreeId">,
+  ): Promise<boolean>;
   finalize(
     dispatch: DispatchRecord,
     commitMessage: string,
@@ -207,6 +242,7 @@ export class DispatchService {
   private readonly activeReviews = new Map<string, Promise<void>>();
   private readonly activeReviewStarts = new Map<string, Promise<void>>();
   private readonly activeRevisionStarts = new Map<string, Promise<void>>();
+  private readonly activeThreadPresentations = new Map<string, Promise<void>>();
   private readonly collectContext: (project: WorktreeContext) => Promise<RepositoryContextSnapshot>;
   private readonly createId: () => string;
   private listener: (() => void) | null = null;
@@ -236,7 +272,8 @@ export class DispatchService {
       this.activeMutations.size > 0 ||
       this.activeReviewStarts.size > 0 ||
       this.activeReviews.size > 0 ||
-      this.activeRevisionStarts.size > 0;
+      this.activeRevisionStarts.size > 0 ||
+      this.activeThreadPresentations.size > 0;
   }
 
   activeReviewCount(): number {
@@ -244,6 +281,14 @@ export class DispatchService {
       ...this.activeReviewStarts.keys(),
       ...this.activeReviews.keys(),
     ]).size;
+  }
+
+  assertPackagePresentationIdle(dispatchId: string): void {
+    if (this.activeThreadPresentations.has(dispatchId)) {
+      throw new Error(
+        "Wait for the readable package report to finish before starting a discussion",
+      );
+    }
   }
 
   recoverInterrupted(): number {
@@ -285,6 +330,7 @@ export class DispatchService {
         ...this.activeMutations,
         ...this.activeReviewStarts.values(),
         ...this.activeReviews.values(),
+        ...this.activeThreadPresentations.values(),
       ]);
       if (!stopError) {
         await this.cleanupRetainedStarts(
@@ -428,6 +474,7 @@ export class DispatchService {
       throw new Error("BacklogSmith is shutting down");
     }
     const parsed = requestChangesSchema.parse(input);
+    await this.activeThreadPresentations.get(parsed.dispatchId)?.catch(() => undefined);
     if (this.activeReviewAcceptances.has(parsed.dispatchId)) {
       throw new Error("The selected review is already being accepted");
     }
@@ -525,6 +572,148 @@ export class DispatchService {
     ) {
       await this.startRevision(queued.id);
     }
+  }
+
+  setCriterionVerification(input: unknown): void {
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
+    const parsed = setCriterionVerificationSchema.parse(input);
+    if (
+      this.activeReviewStarts.has(parsed.dispatchId) ||
+      this.activeReviews.has(parsed.dispatchId) ||
+      this.activeReviewAcceptances.has(parsed.dispatchId) ||
+      this.activeRevisionStarts.has(parsed.dispatchId) ||
+      this.activeThreadPresentations.has(parsed.dispatchId)
+    ) {
+      throw new Error("Wait for the active package operation to finish");
+    }
+    const dispatch = this.store.getDispatch(parsed.dispatchId);
+    if (!dispatch?.review || dispatch.review.status !== "completed") {
+      throw new Error("Complete the independent review before recording manual evidence");
+    }
+    if (
+      dispatch.mergedAt !== null ||
+      dispatch.mergeCommit !== null ||
+      dispatch.pendingFeedback.length > 0
+    ) {
+      throw new Error("Manual evidence cannot change this package review");
+    }
+    const criterion = dispatch.review.criteria.find(
+      (item) => item.criterionId === parsed.criterionId,
+    );
+    if (!criterion) {
+      throw new Error("The selected acceptance criterion no longer exists");
+    }
+    if (criterion.gapKind !== "verification" && criterion.manualVerification === null) {
+      throw new Error("Implementation gaps must be addressed through a package revision");
+    }
+    const criteria = dispatch.review.criteria.map((item) =>
+      item.criterionId === parsed.criterionId
+        ? {
+            ...item,
+            manualVerification: parsed.verdict === null
+              ? null
+              : {
+                  evidence: parsed.evidence,
+                  verifiedAt: this.now().toISOString(),
+                  verdict: parsed.verdict,
+                },
+          }
+        : item
+    );
+    const recommendation = deriveReviewRecommendation(
+      criteria,
+      dispatch.review.risks,
+    );
+    const updatedAt = this.now().toISOString();
+    this.store.updateDispatch({
+      ...dispatch,
+      review: {
+        ...dispatch.review,
+        criteria,
+        recommendation,
+      },
+      mergeStatus: "unavailable",
+      mergeDetail: recommendation === "approve"
+        ? "All acceptance criteria are verified; user acceptance is required"
+        : recommendation === "manual_review"
+          ? "Manual verification is still required"
+          : "Independent review found implementation gaps",
+      updatedAt,
+    });
+    this.publish();
+  }
+
+  async prepareThreadForViewing(input: unknown): Promise<string> {
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
+    const { dispatchId } = dispatchMutationSchema.parse(input);
+    const initial = this.store.getDispatch(dispatchId);
+    if (!initial?.threadId) {
+      throw new Error("This dispatch does not have a coding-agent thread yet");
+    }
+    if (
+      ACTIVE_DISPATCH_STATUSES.has(initial.status) ||
+      this.activeDispatches.has(dispatchId) ||
+      this.activeRevisionStarts.has(dispatchId)
+    ) {
+      throw new Error(
+        "Wait for the active package turn to finish before opening it in Codex",
+      );
+    }
+    if (
+      !this.executor.prepareThreadForViewing ||
+      initial.threadPresentationRevision === initial.revisionNumber
+    ) {
+      return initial.threadId;
+    }
+    const existing = this.activeThreadPresentations.get(dispatchId);
+    if (existing) {
+      await existing;
+      return this.store.getDispatch(dispatchId)?.threadId ?? initial.threadId;
+    }
+    const operation = this.executePrepareThreadForViewing(dispatchId);
+    this.activeThreadPresentations.set(dispatchId, operation);
+    try {
+      await operation;
+    } finally {
+      this.activeThreadPresentations.delete(dispatchId);
+    }
+    return this.store.getDispatch(dispatchId)?.threadId ?? initial.threadId;
+  }
+
+  private async executePrepareThreadForViewing(dispatchId: string): Promise<void> {
+    const dispatch = this.store.getDispatch(dispatchId);
+    if (!dispatch?.threadId || !this.executor.prepareThreadForViewing) {
+      return;
+    }
+    if (
+      dispatch.threadPresentationRevision === dispatch.revisionNumber ||
+      ACTIVE_DISPATCH_STATUSES.has(dispatch.status) ||
+      this.activeDispatches.has(dispatchId) ||
+      this.activeRevisionStarts.has(dispatchId)
+    ) {
+      throw new Error(
+        "Wait for the active package turn to finish before opening it in Codex",
+      );
+    }
+    const revisionNumber = dispatch.revisionNumber;
+    const threadId = dispatch.threadId;
+    await this.executor.prepareThreadForViewing(dispatch);
+    const current = this.store.getDispatch(dispatchId);
+    if (
+      !current ||
+      current.threadId !== threadId ||
+      current.revisionNumber !== revisionNumber
+    ) {
+      return;
+    }
+    this.store.updateDispatch({
+      ...current,
+      threadPresentationRevision: revisionNumber,
+    });
   }
 
   private async executeMerge(dispatchId: string): Promise<void> {
@@ -654,7 +843,7 @@ export class DispatchService {
     }
     const timestamp = this.now().toISOString();
     const starting: DispatchRecord = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       id: dispatchId,
       providerId: this.executor.providerId,
       repositoryId: project.repositoryId,
@@ -679,7 +868,9 @@ export class DispatchService {
       revisionFeedback: [],
       pendingFeedback: [],
       revisions: [],
+      activity: [],
       threadId: null,
+      threadPresentationRevision: null,
       turnId: null,
       model: null,
       status: "starting",
@@ -722,15 +913,19 @@ export class DispatchService {
     let execution: DispatchExecution;
     try {
       execution = await this.executor.start({
+        onActivity: (activity) => {
+          this.recordActivity(starting.id, 1, activity);
+        },
         project: managed.registered.selected,
         plan: stored.plan,
         workPackage,
       });
     } catch (error) {
       if (error instanceof DispatchStartUncertainError) {
+        const current = this.store.getDispatch(starting.id) ?? starting;
         const uncertain = {
           ...transition(
-            starting,
+            current,
             "starting",
             this.now().toISOString(),
             "backlogsmith",
@@ -754,15 +949,23 @@ export class DispatchService {
       const failureMessage = cleanupError
         ? `${errorMessage(error)}; managed worktree cleanup also failed: ${cleanupError}`
         : errorMessage(error);
+      const current = this.store.getDispatch(starting.id) ?? starting;
+      const failedAt = this.now().toISOString();
       const failed = {
         ...transition(
-          starting,
+          current,
           interrupted ? "interrupted" : "failed",
-          this.now().toISOString(),
+          failedAt,
           interrupted ? "backlogsmith" : "agent",
           interrupted
             ? "BacklogSmith closed while the coding-agent turn was starting"
             : "The coding agent rejected the dispatch before the turn started",
+        ),
+        activity: settleDispatchActivity(
+          current.activity,
+          current.revisionNumber,
+          "failed",
+          failedAt,
         ),
         error: failureMessage.slice(0, 4_000),
         mergeStatus: cleanupError ? "blocked" as const : starting.mergeStatus,
@@ -779,7 +982,7 @@ export class DispatchService {
     }
     const running: DispatchRecord = {
       ...transition(
-        starting,
+        this.store.getDispatch(starting.id) ?? starting,
         "running",
         this.now().toISOString(),
         "agent",
@@ -812,28 +1015,44 @@ export class DispatchService {
       if (!this.shuttingDown) {
         const current = this.currentDispatch(dispatch);
         const wasCancelled = current.status === "cancelling";
+        const completionEvidenceError = !wasCancelled &&
+            response.outcome === "succeeded" &&
+            !await this.worktrees.hasReviewableChanges(current)
+          ? "Codex reported success but the package worktree has no changes"
+          : null;
+        const effectiveOutcome = completionEvidenceError
+          ? "failed"
+          : response.outcome;
         const resultStatus = wasCancelled
           ? "cancelled"
-          : response.outcome === "succeeded"
+          : effectiveOutcome === "succeeded"
             ? "completed"
-            : response.outcome;
+            : effectiveOutcome;
         const retryFeedback = current.revisionNumber > 1 &&
-            (wasCancelled || response.outcome !== "succeeded")
+            (wasCancelled || effectiveOutcome !== "succeeded")
           ? current.revisionFeedback
           : [];
+        const completedAt = this.now().toISOString();
         const completed: DispatchRecord = {
           ...transition(
             current,
             resultStatus,
-            this.now().toISOString(),
+            completedAt,
             "agent",
             wasCancelled
               ? "The coding agent ended the turn after cancellation"
-              : response.outcome === "succeeded"
+              : effectiveOutcome === "succeeded"
                 ? "The coding agent completed the approved work package"
-                : `The coding agent reported a ${response.outcome} outcome`,
+                : completionEvidenceError ??
+                  `The coding agent reported a ${effectiveOutcome} outcome`,
           ),
-          agentOutcome: wasCancelled ? null : response.outcome,
+          activity: settleDispatchActivity(
+            current.activity,
+            current.revisionNumber,
+            resultStatus === "completed" ? "completed" : "failed",
+            completedAt,
+          ),
+          agentOutcome: wasCancelled ? null : effectiveOutcome,
           finalResponse: wasCancelled ? null : response.summary.slice(0, 8_000),
           validation: wasCancelled
             ? []
@@ -841,8 +1060,11 @@ export class DispatchService {
           risks: wasCancelled
             ? []
             : response.risks.map((item) => item.slice(0, 1_000)).slice(0, 20),
-          error: !wasCancelled && response.outcome === "failed"
-            ? response.summary.slice(0, 4_000)
+          error: !wasCancelled
+            ? completionEvidenceError ??
+              (effectiveOutcome === "failed"
+                ? response.summary.slice(0, 4_000)
+                : null)
             : null,
           pendingFeedback: uniqueFeedback(
             retryFeedback,
@@ -851,7 +1073,7 @@ export class DispatchService {
         };
         const hasPendingFeedback = completed.pendingFeedback.length > 0;
         const shouldStartRevision = !wasCancelled &&
-          response.outcome === "succeeded" &&
+          effectiveOutcome === "succeeded" &&
           hasPendingFeedback;
         const persisted = hasPendingFeedback
           ? {
@@ -861,7 +1083,7 @@ export class DispatchService {
                 ? "Requested changes are ready to start in the next revision"
                 : "Requested changes are preserved and ready to retry",
             }
-          : !wasCancelled && response.outcome === "succeeded"
+          : !wasCancelled && effectiveOutcome === "succeeded"
             ? {
                 ...completed,
                 mergeStatus: "unavailable" as const,
@@ -871,7 +1093,7 @@ export class DispatchService {
               ? {
                   ...completed,
                   mergeStatus: "blocked" as const,
-                  mergeDetail: response.outcome === "blocked"
+                  mergeDetail: effectiveOutcome === "blocked"
                     ? "The coding agent reported blockers; no commit was created"
                     : "The coding agent reported failure; no commit was created",
                 }
@@ -879,7 +1101,7 @@ export class DispatchService {
         this.store.updateDispatch(persisted);
         nextAction = shouldStartRevision
           ? "revision"
-          : !wasCancelled && response.outcome === "succeeded"
+          : !wasCancelled && effectiveOutcome === "succeeded"
             ? "review"
             : null;
       }
@@ -887,15 +1109,22 @@ export class DispatchService {
       if (!this.shuttingDown) {
         const current = this.currentDispatch(dispatch);
         const wasCancelled = current.status === "cancelling";
+        const failedAt = this.now().toISOString();
         this.store.updateDispatch({
           ...transition(
             current,
             wasCancelled ? "cancelled" : "failed",
-            this.now().toISOString(),
+            failedAt,
             "agent",
             wasCancelled
               ? "The coding agent interrupted the turn"
               : "The coding agent reported a failed turn",
+          ),
+          activity: settleDispatchActivity(
+            current.activity,
+            current.revisionNumber,
+            "failed",
+            failedAt,
           ),
           error: wasCancelled ? null : errorMessage(error).slice(0, 4_000),
           pendingFeedback: current.revisionNumber > 1
@@ -1071,6 +1300,9 @@ export class DispatchService {
     let execution: DispatchExecution;
     try {
       execution = await this.executor.revise({
+        onActivity: (activity) => {
+          this.recordActivity(dispatchId, starting.revisionNumber, activity);
+        },
         dispatch: starting,
         feedback,
       });
@@ -1324,7 +1556,7 @@ export class DispatchService {
         throw new Error("The persisted independent review state is missing");
       }
       const criteria = this.reviewCriteria(current, response.criteria);
-      const recommendation = this.reviewRecommendation(response, criteria);
+      const recommendation = deriveReviewRecommendation(criteria, response.risks);
       const completedAt = this.now().toISOString();
       this.store.updateDispatch({
         ...current,
@@ -1470,47 +1702,31 @@ export class DispatchService {
         throw new Error(`Independent review omitted criterion ${definition.criterionId}`);
       }
       byId.delete(definition.criterionId);
+      const gapKind = result.gapKind ??
+        (result.verdict === "passed" && result.gap === null
+          ? null
+          : result.verdict === "not_verified"
+            ? "verification"
+            : "implementation");
+      const verdict = gapKind === "verification"
+        ? "not_verified" as const
+        : gapKind === "implementation" && result.verdict === "passed"
+          ? "partial" as const
+          : result.verdict;
       return {
         ...definition,
         criterion: definition.criterion.slice(0, 2_000),
-        verdict: result.verdict,
+        verdict,
         evidence: result.evidence.map((value) => value.slice(0, 2_000)).slice(0, 20),
         gap: result.gap?.slice(0, 2_000) ?? null,
+        gapKind,
+        manualVerification: null,
       };
     });
     if (byId.size > 0) {
       throw new Error("Independent review returned unknown acceptance criteria");
     }
     return criteria;
-  }
-
-  private reviewRecommendation(
-    response: DispatchReviewCompletion,
-    criteria: DispatchReviewCriterion[],
-  ): ReviewRecommendation {
-    if (response.recommendation !== "approve") {
-      return response.recommendation;
-    }
-    if (
-      response.gaps.length > 0 ||
-      criteria.some((item) =>
-        item.verdict === "failed" ||
-        item.verdict === "partial" ||
-        item.gap !== null
-      )
-    ) {
-      return "changes_required";
-    }
-    if (
-      response.risks.length > 0 ||
-      criteria.some((item) =>
-        item.verdict === "not_verified" ||
-        item.evidence.length === 0
-      )
-    ) {
-      return "manual_review";
-    }
-    return "approve";
   }
 
   private failedReview(
@@ -1582,6 +1798,75 @@ export class DispatchService {
 
   private currentDispatch(fallback: DispatchRecord): DispatchRecord {
     return this.activeDispatches.get(fallback.id) ?? this.store.getDispatch(fallback.id) ?? fallback;
+  }
+
+  private recordActivity(
+    dispatchId: string,
+    revisionNumber: number,
+    update: DispatchActivityUpdate,
+  ): void {
+    if (this.shuttingDown) {
+      return;
+    }
+    const current = this.store.getDispatch(dispatchId);
+    if (!current || current.revisionNumber !== revisionNumber) {
+      return;
+    }
+    const id = update.id.trim().slice(0, 500);
+    const title = update.title.trim().slice(0, 240);
+    if (!id || !title) {
+      return;
+    }
+    const at = Number.isNaN(Date.parse(update.at))
+      ? this.now().toISOString()
+      : update.at;
+    const detail = update.detail?.trim().slice(0, 1_000) || null;
+    const existingIndex = current.activity.findIndex((event) => event.id === id);
+    const existing = current.activity[existingIndex];
+    if (
+      existing &&
+      existing.status !== "running" &&
+      update.status === "running"
+    ) {
+      return;
+    }
+    const activity: DispatchActivityEvent = {
+      id,
+      revisionNumber,
+      kind: update.kind,
+      status: update.status,
+      title,
+      detail,
+      startedAt: existing?.startedAt ?? at,
+      completedAt: update.status === "running"
+        ? existing?.completedAt ?? null
+        : at,
+    };
+    if (
+      existing &&
+      existing.kind === activity.kind &&
+      existing.status === activity.status &&
+      existing.title === activity.title &&
+      existing.detail === activity.detail &&
+      existing.completedAt === activity.completedAt
+    ) {
+      return;
+    }
+    const events = existingIndex === -1
+      ? [...current.activity, activity]
+      : current.activity.map((event, index) =>
+          index === existingIndex ? activity : event
+        );
+    const updated = {
+      ...current,
+      activity: events.slice(-80),
+      updatedAt: this.now().toISOString(),
+    };
+    this.store.updateDispatch(updated);
+    if (this.activeDispatches.has(dispatchId)) {
+      this.activeDispatches.set(dispatchId, updated);
+    }
+    this.publish();
   }
 
   private publish(): void {

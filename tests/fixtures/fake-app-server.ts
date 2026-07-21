@@ -3,7 +3,8 @@ import { JsonLineDecoder } from "../../src/bun/json-line-decoder";
 const decoder = new JsonLineDecoder();
 let initialized = false;
 const accountType = process.argv.includes("--api-key") ? "apiKey" : "chatgpt";
-let threadMode: "consultation" | "planning" | "review" | "workspace" = "planning";
+let threadMode: "consultation" | "planning" | "presentation" | "review" | "workspace" =
+  "planning";
 let currentThreadId = "thread-planning";
 const slowWorkspace = process.argv.includes("--slow-workspace");
 const slowReview = process.argv.includes("--slow-review");
@@ -179,17 +180,36 @@ function handle(value: unknown): void {
         params.threadId === "thread-workspace") &&
       params.sandbox === "read-only" &&
       params.developerInstructions?.includes("repository consultation") === true;
+    const isPresentationResume =
+      params.threadId === "thread-workspace" &&
+      params.sandbox === "read-only" &&
+      params.developerInstructions?.includes(
+        "presenting a BacklogSmith execution record",
+      ) === true;
+    const isWorkspaceRestore =
+      params.threadId === "thread-workspace" &&
+      params.sandbox === "workspace-write" &&
+      params.developerInstructions?.includes(
+        "approved this dispatch into a managed worktree",
+      ) === true;
     if (
       !params.threadId ||
       params.model !== "gpt-5.3-codex-spark" ||
       params.cwd !== "/repo" ||
       params.approvalPolicy !== "never" ||
-      (!isWorkspaceResume && !isConsultationResume)
+      (!isWorkspaceResume &&
+        !isConsultationResume &&
+        !isPresentationResume &&
+        !isWorkspaceRestore)
     ) {
       send({ id: message.id, error: { code: -32000, message: "Unsafe resume" } });
       return;
     }
-    threadMode = isWorkspaceResume ? "workspace" : "consultation";
+    threadMode = isWorkspaceResume || isWorkspaceRestore
+      ? "workspace"
+      : isPresentationResume
+        ? "presentation"
+        : "consultation";
     currentThreadId = params.threadId;
     send({
       id: message.id,
@@ -218,6 +238,13 @@ function handle(value: unknown): void {
       clientUserMessageId?: string;
       input?: Array<{ text?: string }>;
       outputSchema?: unknown;
+      sandboxPolicy?: {
+        excludeSlashTmp?: boolean;
+        excludeTmpdirEnvVar?: boolean;
+        networkAccess?: boolean;
+        type?: string;
+        writableRoots?: string[];
+      };
     };
     if (threadMode === "planning" && !params.outputSchema) {
       send({ id: message.id, error: { code: -32000, message: "Missing schema" } });
@@ -225,6 +252,23 @@ function handle(value: unknown): void {
     }
     if (threadMode === "workspace" && !params.input?.[0]?.text) {
       send({ id: message.id, error: { code: -32000, message: "Missing prompt" } });
+      return;
+    }
+    if (
+      threadMode === "workspace" &&
+      (
+        params.sandboxPolicy?.type !== "workspaceWrite" ||
+        params.sandboxPolicy.networkAccess !== false ||
+        params.sandboxPolicy.excludeTmpdirEnvVar !== false ||
+        params.sandboxPolicy.excludeSlashTmp !== false ||
+        !params.sandboxPolicy.writableRoots?.includes("/repo") ||
+        params.sandboxPolicy.writableRoots.length < 2
+      )
+    ) {
+      send({
+        id: message.id,
+        error: { code: -32000, message: "Missing workspace cache policy" },
+      });
       return;
     }
     if (threadMode === "workspace") {
@@ -252,7 +296,12 @@ function handle(value: unknown): void {
                 openQuestions: [],
                 proposedTasks: [],
               })
-          : "Implemented the approved plan items and ran tests.",
+            : threadMode === "presentation"
+              ? params.input?.[0]?.text?.replace(
+                  "Copy the preformatted Markdown report after this line verbatim.\n\n",
+                  "",
+                ) ?? ""
+              : "Implemented the approved plan items and ran tests.",
       phase: "final_answer",
       memoryCitation: null,
     };
@@ -263,13 +312,62 @@ function handle(value: unknown): void {
         clientId: params.clientUserMessageId ?? null,
         content: params.input ?? [],
       };
+      const commandItem = {
+        type: "commandExecution",
+        id: `command-${turnId}`,
+        command: "bun test",
+        cwd: "/repo",
+        status: "completed",
+        commandActions: [],
+        aggregatedOutput: "test output",
+        exitCode: 0,
+        durationMs: 125,
+      };
       const completedTurn = {
         id: turnId,
         status: "completed",
-        items: [userMessage, item],
+        items: [userMessage, commandItem, item],
         error: null,
       };
       recordedTurns.set(currentThreadId, [completedTurn]);
+      send({
+        method: "turn/started",
+        params: {
+          threadId: currentThreadId,
+          turn: {
+            id: turnId,
+            status: "inProgress",
+            items: [userMessage],
+          },
+        },
+      });
+      send({
+        method: "item/started",
+        params: {
+          item: { ...commandItem, status: "inProgress" },
+          threadId: currentThreadId,
+          turnId,
+          startedAtMs: 1,
+        },
+      });
+      send({
+        method: "turn/plan/updated",
+        params: {
+          threadId: currentThreadId,
+          turnId,
+          explanation: "Running focused validation.",
+          plan: [{ step: "Run focused tests", status: "inProgress" }],
+        },
+      });
+      send({
+        method: "item/completed",
+        params: {
+          item: commandItem,
+          threadId: currentThreadId,
+          turnId,
+          completedAtMs: 2,
+        },
+      });
       setTimeout(() => {
         send({ id: message.id, result: { turn: completedTurn } });
       }, 50);

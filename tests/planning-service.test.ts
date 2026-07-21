@@ -114,7 +114,7 @@ function dispatchForPackage(
   overrides: Partial<DispatchRecord> = {},
 ): DispatchRecord {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     id: crypto.randomUUID(),
     providerId: "test-agent",
     repositoryId,
@@ -135,6 +135,7 @@ function dispatchForPackage(
     pendingFeedback: [],
     revisions: [],
     threadId: "thread-1",
+    threadPresentationRevision: null,
     turnId: "turn-1",
     model: "test-model",
     status: "running",
@@ -153,6 +154,7 @@ function dispatchForPackage(
     createdAt: "2026-07-15T14:30:00.000Z",
     updatedAt: "2026-07-15T14:30:00.000Z",
     ...overrides,
+    activity: overrides.activity ?? [],
   };
 }
 
@@ -425,6 +427,120 @@ describe("PlanningService", () => {
       "import-recovery",
       "import-telemetry",
     ]);
+    expect(service.getState(worktreeId).lastResult).toMatchObject({
+      generationMode: "incremental",
+      packageCount: 2,
+      changes: [{
+        taskId: thirdId,
+        taskPreview: "Also add import telemetry",
+        placements: [{
+          packageIndex: 1,
+          packageTitle: "Add import telemetry",
+          createdPackage: true,
+        }],
+      }],
+    });
+    store.close();
+  });
+
+  test("records a user task refinement as an immutable manual plan revision", async () => {
+    const { service, store } = createService({
+      generate: async () => ({
+        threadId: "thread-1",
+        model: "test-model",
+        output: packageOutput([firstId, secondId]),
+      }),
+    });
+    await waitForPlanning(service, store);
+    const initial = store.listPlans(worktreeId)[0]!;
+    const workPackage = initial.packages[0]!;
+    const item = workPackage.tasks[0]!;
+
+    const revised = service.updatePlanItem(registered, {
+      planId: initial.id,
+      packageLogicalId: workPackage.logicalId,
+      planItemId: item.id,
+      prompt: "Implement recovery without changing the public import API.",
+      acceptanceCriteria: [
+        "Failed imports can be retried",
+        "The public import API remains compatible",
+      ],
+    });
+
+    expect(store.listPlans(worktreeId)).toHaveLength(2);
+    expect(revised).toMatchObject({
+      id: secondPlanId,
+      parentPlanId: initial.id,
+      generationMode: "manual",
+      incrementalDepth: initial.incrementalDepth,
+      packages: [{
+        logicalId: workPackage.logicalId,
+        tasks: [{
+          id: item.id,
+          prompt: "Implement recovery without changing the public import API.",
+          acceptanceCriteria: [
+            "Failed imports can be retried",
+            "The public import API remains compatible",
+          ],
+        }],
+      }],
+    });
+    expect(store.getPlan(revised.id, worktreeId)?.threadId).toBe("thread-1");
+    expect(service.getState(worktreeId).lastResult).toBeNull();
+
+    store.recordDispatch(dispatchForPackage(revised.packages[0]!));
+    expect(() => service.updatePlanItem(registered, {
+      planId: revised.id,
+      packageLogicalId: workPackage.logicalId,
+      planItemId: item.id,
+      prompt: "Try to edit dispatched work.",
+      acceptanceCriteria: ["This must be rejected"],
+    })).toThrow("must be revised through its review workflow");
+    store.close();
+  });
+
+  test("reports when a new input is inserted into an existing package", async () => {
+    const generator: PlanGenerator = {
+      generate: async (input) => ({
+        threadId: "thread-1",
+        model: "test-model",
+        output: packageOutput(input.tasks.map((item) => item.id)),
+      }),
+      generateIncremental: async (input) => ({
+        threadId: "thread-2",
+        model: "test-model",
+        output: {
+          decision: "patch",
+          reason: "The new constraint belongs to the existing implementation task",
+          title: input.basePlan.title,
+          summary: input.basePlan.summary,
+          operations: [{
+            type: "duplicate",
+            sourceTaskIds: [thirdId],
+            targetPackageLogicalId: input.basePlan.packages[0]!.logicalId,
+            targetPlanItemId: input.basePlan.packages[0]!.tasks[0]!.id,
+          }],
+          risks: [],
+        },
+      }),
+    };
+    const { service, store } = createService(generator);
+    await waitForPlanning(service, store);
+    store.createTask(task(thirdId, "Keep the import API backward compatible"), "/repo");
+    const completed = waitForPlanCount(service, store, 2);
+    service.request(registered);
+    await completed;
+
+    expect(service.getState(worktreeId).lastResult).toMatchObject({
+      changes: [{
+        taskId: thirdId,
+        placements: [{
+          packageIndex: 0,
+          packageTitle: "Make imports recoverable",
+          createdPackage: false,
+        }],
+      }],
+    });
     store.close();
   });
 

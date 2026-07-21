@@ -1,6 +1,12 @@
-import { useMemo, useState } from "react";
-import type { DispatchRecord, TaskItem } from "../shared/rpc";
-import { DispatchHistory } from "./DispatchHistory";
+import {
+  CheckmarkCircle02Icon,
+  Delete02Icon,
+  Task01Icon,
+  Undo02Icon,
+} from "@hugeicons/core-free-icons";
+import { useMemo } from "react";
+import type { TaskItem } from "../shared/rpc";
+import { AppIcon } from "./AppIcon";
 import { WorkspacePanel } from "./WorkspacePanel";
 
 interface TaskRowProps {
@@ -15,7 +21,9 @@ function TaskRow({ busy, task, onDelete, onToggle }: TaskRowProps) {
   const label = task.content.replace(/\s+/g, " ").slice(0, 80);
   return (
     <article className="bs-task" data-status={task.status}>
-      <span className="bs-task__done-mark" aria-hidden="true">{isDone ? "✓" : "•"}</span>
+      <span className="bs-task__done-mark" aria-hidden="true">
+        <AppIcon icon={isDone ? CheckmarkCircle02Icon : Task01Icon} size={14} />
+      </span>
       <div className="bs-task__body">
         <div className="bs-task__heading">
           <span>{isDone ? "Completed input" : "Open input"}</span>
@@ -37,6 +45,7 @@ function TaskRow({ busy, task, onDelete, onToggle }: TaskRowProps) {
           disabled={busy}
           onClick={() => onToggle(task)}
         >
+          <AppIcon icon={isDone ? Undo02Icon : CheckmarkCircle02Icon} size={13} />
           {isDone ? "Reopen" : "Complete"}
         </button>
         <button
@@ -46,6 +55,7 @@ function TaskRow({ busy, task, onDelete, onToggle }: TaskRowProps) {
           disabled={busy}
           onClick={() => onDelete(task)}
         >
+          <AppIcon icon={Delete02Icon} size={13} />
           Delete
         </button>
       </div>
@@ -55,32 +65,19 @@ function TaskRow({ busy, task, onDelete, onToggle }: TaskRowProps) {
 
 interface HistorySidebarProps {
   busy: boolean;
-  dispatches: DispatchRecord[];
-  onCancel: (dispatch: DispatchRecord) => void;
   onClose: () => void;
-  onCopyThread: (dispatch: DispatchRecord) => void;
   onDeleteTask: (task: TaskItem) => void;
-  onMerge: (dispatch: DispatchRecord) => void;
-  onOpenThread: (dispatch: DispatchRecord) => void;
-  onReview: (dispatch: DispatchRecord) => void;
   onToggleTask: (task: TaskItem) => void;
   tasks: TaskItem[];
 }
 
 export function HistorySidebar({
   busy,
-  dispatches,
-  onCancel,
   onClose,
-  onCopyThread,
   onDeleteTask,
-  onMerge,
-  onOpenThread,
-  onReview,
   onToggleTask,
   tasks,
 }: HistorySidebarProps) {
-  const [section, setSection] = useState<"inputs" | "runs">("inputs");
   const { openCount, submittedTasks } = useMemo(() => ({
     openCount: tasks.filter((task) => task.status === "inbox").length,
     submittedTasks: [...tasks].sort((left, right) =>
@@ -95,66 +92,30 @@ export function HistorySidebar({
       onClose={onClose}
       title="History"
     >
-      <div className="bs-history-sidebar__tabs" aria-label="History sections">
-        <button
-          type="button"
-          aria-pressed={section === "inputs"}
-          onClick={() => setSection("inputs")}
-        >
-          Inputs
-          <span>{submittedTasks.length}</span>
-        </button>
-        <button
-          type="button"
-          aria-pressed={section === "runs"}
-          onClick={() => setSection("runs")}
-        >
-          Runs
-          <span>{dispatches.length}</span>
-        </button>
-      </div>
-
-      {section === "inputs" ? (
-        <section className="bs-submissions" aria-labelledby="submissions-heading">
-          <div className="bs-submissions__heading">
-            <strong id="submissions-heading">Raw submissions</strong>
-            <span>{openCount} open · {submittedTasks.length} total</span>
-          </div>
-          {submittedTasks.length > 0 ? (
-            <div className="bs-task-list">
-              {submittedTasks.map((task) => (
-                <TaskRow
-                  key={task.id}
-                  task={task}
-                  busy={busy}
-                  onToggle={onToggleTask}
-                  onDelete={onDeleteTask}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="bs-empty bs-empty--history">
-              <strong>No submissions yet</strong>
-              <p>Raw task inputs remain visible here after planning.</p>
-            </div>
-          )}
-        </section>
-      ) : dispatches.length > 0 ? (
-        <DispatchHistory
-          busy={busy}
-          dispatches={dispatches}
-          onCancel={onCancel}
-          onCopyThread={onCopyThread}
-          onMerge={onMerge}
-          onOpenThread={onOpenThread}
-          onReview={onReview}
-        />
-      ) : (
-        <div className="bs-empty bs-empty--history">
-          <strong>No agent runs yet</strong>
-          <p>Dispatched packages and their review history will appear here.</p>
+      <section className="bs-submissions" aria-labelledby="submissions-heading">
+        <div className="bs-submissions__heading">
+          <strong id="submissions-heading">Raw submissions</strong>
+          <span>{openCount} open · {submittedTasks.length} total</span>
         </div>
-      )}
+        {submittedTasks.length > 0 ? (
+          <div className="bs-task-list">
+            {submittedTasks.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                busy={busy}
+                onToggle={onToggleTask}
+                onDelete={onDeleteTask}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="bs-empty bs-empty--history">
+            <strong>No submissions yet</strong>
+            <p>Raw task inputs remain visible here after planning.</p>
+          </div>
+        )}
+      </section>
     </WorkspacePanel>
   );
 }

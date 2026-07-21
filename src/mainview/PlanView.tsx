@@ -1,4 +1,17 @@
-import { memo, useMemo } from "react";
+import {
+  Activity01Icon,
+  Cancel01Icon,
+  CheckmarkCircle02Icon,
+  CodeIcon,
+  GitMergeIcon,
+  InformationCircleIcon,
+  RefreshIcon,
+  Rocket01Icon,
+  SearchList01Icon,
+  StopCircleIcon,
+  TerminalIcon,
+} from "@hugeicons/core-free-icons";
+import { memo, useMemo, useState } from "react";
 import {
   isDispatchRetryable,
   type DispatchRecord,
@@ -6,15 +19,21 @@ import {
   type PlanningState,
   type WorkPackage,
 } from "../shared/rpc";
+import { currentDispatchActivity } from "./dispatch-activity";
+import { AppIcon } from "./AppIcon";
 import type { PackageViewModel } from "./package-view-model";
 
 interface PlanViewProps {
   busy: boolean;
+  busyOpenDispatchId: string | null;
   busyPackageId: string | null;
   inspectedPackageLogicalId: string | null;
+  onCancel: (dispatch: DispatchRecord) => Promise<void>;
   onDispatch: (workPackage: WorkPackage) => Promise<void>;
   onInspect: (workPackage: WorkPackage) => void;
   onMerge: (dispatch: DispatchRecord) => Promise<void>;
+  onOpenCodex: (dispatch: DispatchRecord) => Promise<void>;
+  onOpenWorktree: (dispatch: DispatchRecord) => Promise<void>;
   onReplan: () => Promise<void>;
   onReview: (dispatch: DispatchRecord) => void;
   packageRows: PackageViewModel[];
@@ -24,17 +43,22 @@ interface PlanViewProps {
 
 export const PlanView = memo(function PlanView({
   busy,
+  busyOpenDispatchId,
   busyPackageId,
   inspectedPackageLogicalId,
+  onCancel,
   onDispatch,
   onInspect,
   onMerge,
+  onOpenCodex,
+  onOpenWorktree,
   onReplan,
   onReview,
   packageRows,
   plan,
   planning,
 }: PlanViewProps) {
+  const [dismissedNoticeKey, setDismissedNoticeKey] = useState<string | null>(null);
   const packageTitleById = useMemo(
     () => new Map(plan.packages.map((workPackage, index) => [
       workPackage.id,
@@ -50,16 +74,77 @@ export const PlanView = memo(function PlanView({
     ).length,
     ready: packageRows.filter(({ dispatch }) => dispatch?.mergeStatus === "ready").length,
   }), [packageRows]);
+  const planningActive = planning.status === "scheduled" || planning.status === "running";
+  const completionNoticeKey = planning.lastResult
+    ? `${plan.id}:${planning.lastResult.completedAt}`
+    : null;
+  const completionMessages = useMemo(() =>
+    planning.lastResult?.changes.map((change) => {
+      const placements = change.placements.map((placement) =>
+        `Package ${String(placement.packageIndex + 1).padStart(2, "0")} · ${placement.packageTitle}`
+      );
+      if (placements.length === 1) {
+        return change.placements[0]!.createdPackage
+          ? `Created ${placements[0]} for “${change.taskPreview}”.`
+          : `“${change.taskPreview}” was added to ${placements[0]}.`;
+      }
+      return `“${change.taskPreview}” was split across ${placements.join(", ")}.`;
+    }) ?? [], [planning.lastResult]);
   const planningLabel = planning.status === "scheduled"
     ? "Plan update queued"
     : planning.status === "running"
       ? "Recompiling plan"
       : planning.status === "failed"
         ? "Planning failed"
-        : "Plan is current";
+        : planning.lastResult
+          ? "Plan updated"
+          : "Plan is current";
 
   return (
     <section className="bs-plan" aria-labelledby="plan-heading">
+      {planningActive ? (
+        <div className="bs-plan-notice" data-status="running" role="status" aria-live="polite">
+          <span className="bs-spinner" aria-hidden="true" />
+          <div>
+            <strong>
+              {planning.status === "scheduled"
+                ? "Plan reorganization queued"
+                : "Reorganizing tasks"}
+            </strong>
+            <p>The existing plan remains visible but unavailable until the update finishes.</p>
+          </div>
+        </div>
+      ) : planning.lastResult && completionNoticeKey !== dismissedNoticeKey ? (
+        <div className="bs-plan-notice" data-status="complete">
+          <span aria-hidden="true"><AppIcon icon={CheckmarkCircle02Icon} size={14} /></span>
+          <div role="status">
+            <strong>Plan reorganized</strong>
+            {completionMessages.length > 0 ? (
+              <ul>
+                {completionMessages.slice(0, 3).map((message, index) => (
+                  <li key={`${index}:${message}`}>{message}</li>
+                ))}
+                {completionMessages.length > 3 ? (
+                  <li>{completionMessages.length - 3} more inputs were placed.</li>
+                ) : null}
+              </ul>
+            ) : (
+              <p>
+                The plan was reconciled into {planning.lastResult.packageCount} packages.
+              </p>
+            )}
+          </div>
+          <button
+            className="bs-icon-button bs-plan-notice__close"
+            type="button"
+            aria-label="Dismiss plan reorganization summary"
+            title="Dismiss"
+            onClick={() => setDismissedNoticeKey(completionNoticeKey)}
+          >
+            <AppIcon icon={Cancel01Icon} />
+          </button>
+        </div>
+      ) : null}
       <header className="bs-plan__header">
         <div className="bs-plan__heading">
           <span className="bs-section-label">{planningLabel}</span>
@@ -70,9 +155,10 @@ export const PlanView = memo(function PlanView({
           <button
             className="bs-button bs-button--secondary"
             type="button"
-            disabled={planning.status === "running" || planning.status === "scheduled"}
+            disabled={busy || planningActive}
             onClick={() => void onReplan()}
           >
+            <AppIcon icon={RefreshIcon} />
             {planning.status === "running" || planning.status === "scheduled"
               ? "Replanning…"
               : "Replan"}
@@ -93,7 +179,22 @@ export const PlanView = memo(function PlanView({
         <div className="bs-plan__planning-error" role="alert">{planning.error}</div>
       ) : null}
 
-      <div className="bs-package-list">
+      {plan.risks.length > 0 ? (
+        <details className="bs-plan__risks">
+          <summary>
+            Risks and assumptions
+            <span>{plan.risks.length}</span>
+          </summary>
+          <ul>{plan.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul>
+        </details>
+      ) : null}
+
+      <div
+        className="bs-package-list"
+        data-disabled={planningActive}
+        inert={planningActive}
+        aria-busy={planningActive}
+      >
         {packageRows.map(({
           dependenciesReady,
           dispatch,
@@ -104,9 +205,10 @@ export const PlanView = memo(function PlanView({
           const active = dispatch?.status === "starting" ||
             dispatch?.status === "running" ||
             dispatch?.status === "cancelling";
+          const currentActivity = dispatch ? currentDispatchActivity(dispatch) : null;
           const retryable = dispatch ? isDispatchRetryable(dispatch) : false;
           const readyToMerge = dispatch?.mergeStatus === "ready";
-          const reviewAvailable = Boolean(dispatch?.threadId);
+          const reviewAvailable = active || Boolean(dispatch?.threadId);
           const alreadyDispatched = dispatch && !retryable;
           const inspected = inspectedPackageLogicalId === workPackage.logicalId;
           const dependencyTitles = workPackage.dependsOn.map(
@@ -123,6 +225,15 @@ export const PlanView = memo(function PlanView({
                   : readyToMerge
                     ? "Merge"
                     : "Dispatched";
+          const primaryActionIcon = !dispatch
+            ? Rocket01Icon
+            : retryable
+              ? RefreshIcon
+              : dispatch.mergedAt
+                ? CheckmarkCircle02Icon
+                : readyToMerge
+                  ? GitMergeIcon
+                  : CheckmarkCircle02Icon;
 
           return (
             <article
@@ -163,6 +274,54 @@ export const PlanView = memo(function PlanView({
                     <span title={dispatch.worktreePath}>{dispatch.branch}</span>
                   ) : null}
                 </div>
+                {dispatch ? (
+                  <div className="bs-package__run" data-status={displayState.tone}>
+                    <span className="bs-package__run-indicator" aria-hidden="true" />
+                    <div>
+                      <strong>{displayState.label}</strong>
+                      <span aria-live={active ? "polite" : undefined}>
+                        Revision {dispatch.revisionNumber} · {active && currentActivity
+                          ? currentActivity.title
+                          : dispatch.mergeDetail}
+                      </span>
+                    </div>
+                    <div className="bs-package__run-actions">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        title={dispatch.worktreePath}
+                        onClick={() => void onOpenWorktree(dispatch)}
+                      >
+                        <AppIcon icon={TerminalIcon} size={14} />
+                        Open in Terminal
+                      </button>
+                      {dispatch.threadId && !active ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          title="Open this package’s existing Codex conversation"
+                          onClick={() => void onOpenCodex(dispatch)}
+                        >
+                          <AppIcon icon={CodeIcon} size={14} />
+                          {busyOpenDispatchId === dispatch.id
+                            ? "Preparing…"
+                            : "Open in Codex"}
+                        </button>
+                      ) : null}
+                      {active ? (
+                        <button
+                          type="button"
+                          data-danger="true"
+                          disabled={busy}
+                          onClick={() => void onCancel(dispatch)}
+                        >
+                          <AppIcon icon={StopCircleIcon} size={14} />
+                          Cancel
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
                 {!dependenciesReady ? (
                   <p className="bs-package__dependency-note">Merge dependencies first</p>
                 ) : null}
@@ -176,22 +335,9 @@ export const PlanView = memo(function PlanView({
                     aria-expanded={inspected}
                     onClick={() => onInspect(workPackage)}
                   >
-                    Details
+                    <AppIcon icon={InformationCircleIcon} />
+                    <span>Details</span>
                   </button>
-                  {dispatch && reviewAvailable ? (
-                    <button
-                      className="bs-button bs-button--secondary"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onReview(dispatch)}
-                    >
-                      {dispatch.review?.status === "running"
-                        ? "Reviewing…"
-                        : active
-                          ? "Run details"
-                          : "Review"}
-                    </button>
-                  ) : null}
                   <button
                     className="bs-button bs-button--primary"
                     type="button"
@@ -210,8 +356,37 @@ export const PlanView = memo(function PlanView({
                       }
                     }}
                   >
-                    {dispatch && readyToMerge ? "Merge" : dispatchLabel}
+                    <AppIcon icon={primaryActionIcon} />
+                    <span>{dispatch && readyToMerge ? "Merge" : dispatchLabel}</span>
                   </button>
+                  {dispatch && reviewAvailable ? (
+                    <button
+                      className="bs-button bs-button--secondary"
+                      type="button"
+                      title={active
+                        ? "Open this package’s live activity"
+                        : "Open this package’s implementation review"}
+                      disabled={busy}
+                      onClick={() => {
+                        if (active) {
+                          onInspect(workPackage);
+                        } else {
+                          onReview(dispatch);
+                        }
+                      }}
+                    >
+                      <AppIcon
+                        icon={active ? Activity01Icon : SearchList01Icon}
+                      />
+                      <span>
+                        {dispatch.review?.status === "running"
+                          ? "Reviewing…"
+                          : active
+                            ? "Run details"
+                            : "Review"}
+                      </span>
+                    </button>
+                  ) : null}
                 </div>
               </div>
             </article>
@@ -219,15 +394,6 @@ export const PlanView = memo(function PlanView({
         })}
       </div>
 
-      {plan.risks.length > 0 ? (
-        <details className="bs-plan__risks">
-          <summary>
-            Risks and assumptions
-            <span>{plan.risks.length}</span>
-          </summary>
-          <ul>{plan.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul>
-        </details>
-      ) : null}
     </section>
   );
 });

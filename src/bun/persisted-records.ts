@@ -2,8 +2,12 @@ import { z } from "zod";
 import type {
   ConsultationRecord,
   DispatchRecord,
+  DispatchReview,
   PlanRecord,
+  ReviewCriterionVerdict,
+  ReviewGapKind,
 } from "../shared/rpc";
+import { deriveReviewRecommendation } from "../shared/rpc";
 import { MAX_DISPATCH_REVIEW_CRITERIA } from "./dispatch-review-criteria";
 import type { RepositoryContextSnapshot } from "./repository-context";
 
@@ -50,7 +54,7 @@ const planRecordSchema = z.object({
   schemaVersion: z.union([z.literal(1), z.literal(2)]).default(1),
   id: z.string().uuid(),
   parentPlanId: z.string().uuid().nullable().optional(),
-  generationMode: z.enum(["full", "incremental"]).optional(),
+  generationMode: z.enum(["full", "incremental", "manual"]).optional(),
   contextFingerprint: z.string().optional(),
   incrementalDepth: z.number().int().nonnegative().optional(),
   repositoryId: z.string().uuid(),
@@ -117,6 +121,12 @@ const dispatchReviewSchema = z.object({
     verdict: z.enum(["passed", "partial", "failed", "not_verified"]),
     evidence: z.array(z.string().max(2_000)).max(20),
     gap: z.string().max(2_000).nullable(),
+    gapKind: z.enum(["implementation", "verification"]).nullable().optional(),
+    manualVerification: z.object({
+      evidence: z.string().trim().min(1).max(2_000),
+      verifiedAt: z.string(),
+      verdict: z.enum(["passed", "failed"]),
+    }).nullable().optional(),
   })).max(MAX_DISPATCH_REVIEW_CRITERIA),
   changedFiles: z.array(z.string().max(2_000)).max(500),
   validation: z.array(z.string().max(2_000)).max(100),
@@ -150,8 +160,24 @@ const dispatchRevisionSchema = z.object({
   error: z.string().nullable(),
 });
 
+const dispatchActivitySchema = z.object({
+  id: z.string().min(1).max(500),
+  revisionNumber: z.number().int().positive(),
+  kind: z.enum(["analysis", "command", "file-change", "plan", "tool"]),
+  status: z.enum(["running", "completed", "failed"]),
+  title: z.string().min(1).max(240),
+  detail: z.string().max(1_000).nullable(),
+  startedAt: z.string(),
+  completedAt: z.string().nullable(),
+});
+
 const dispatchRecordSchema = z.object({
-  schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1),
+  schemaVersion: z.union([
+    z.literal(1),
+    z.literal(2),
+    z.literal(3),
+    z.literal(4),
+  ]).default(1),
   id: z.string().uuid(),
   providerId: z.string().min(1).default("codex"),
   repositoryId: z.string().uuid(),
@@ -176,7 +202,9 @@ const dispatchRecordSchema = z.object({
   revisionFeedback: z.array(dispatchFeedbackSchema).max(100).optional(),
   pendingFeedback: z.array(dispatchFeedbackSchema).max(100).optional(),
   revisions: z.array(dispatchRevisionSchema).optional(),
+  activity: z.array(dispatchActivitySchema).max(80).optional(),
   threadId: z.string().nullable(),
+  threadPresentationRevision: z.number().int().positive().nullable().optional(),
   turnId: z.string().nullable(),
   model: z.string().nullable(),
   status: dispatchStatusSchema,
@@ -272,6 +300,55 @@ function parseJson(value: string, recordType: string): unknown {
   }
 }
 
+function legacyGapKind(
+  verdict: ReviewCriterionVerdict,
+  gap: string | null,
+): ReviewGapKind | null {
+  if (verdict === "not_verified") {
+    return "verification";
+  }
+  if (!gap) {
+    return null;
+  }
+  if (
+    /\b(?:unverified|unconfirmed|not verified|not performed|not run|no .*?(?:verification|runtime|run-time|rendered|visual|interaction|snapshot|test execution)|could not .*?verif(?:y|ied|ication)|unable to .*?verif(?:y|ied|ication))\b/i.test(
+      gap,
+    )
+  ) {
+    return "verification";
+  }
+  return "implementation";
+}
+
+function hydrateReview(
+  review: z.infer<typeof dispatchReviewSchema>,
+): DispatchReview {
+  const criteria = review.criteria.map((criterion) => {
+    const gapKind = criterion.gapKind ?? legacyGapKind(
+      criterion.verdict,
+      criterion.gap,
+    );
+    return {
+      ...criterion,
+      verdict: gapKind === "verification"
+        ? "not_verified" as const
+        : gapKind === "implementation" && criterion.verdict === "passed"
+          ? "partial" as const
+        : criterion.verdict,
+      gapKind,
+      manualVerification: criterion.manualVerification ?? null,
+    };
+  });
+  return {
+    ...review,
+    acceptedWorktreeFingerprint: review.acceptedWorktreeFingerprint ?? null,
+    recommendation: review.status === "completed"
+      ? deriveReviewRecommendation(criteria, review.risks)
+      : review.recommendation,
+    criteria,
+  };
+}
+
 export function parseStoredPlan(value: string): PlanRecord {
   const parsed = planRecordSchema.parse(parseJson(value, "plan"));
   const requirements = parsed.requirements ?? parsed.sourceTasks.map((source) => ({
@@ -316,16 +393,10 @@ export function parseStoredPlan(value: string): PlanRecord {
 
 export function parseStoredDispatch(value: string): DispatchRecord {
   const parsed = dispatchRecordSchema.parse(parseJson(value, "dispatch"));
-  const review = parsed.review
-    ? {
-        ...parsed.review,
-        acceptedWorktreeFingerprint:
-          parsed.review.acceptedWorktreeFingerprint ?? null,
-      }
-    : null;
+  const review = parsed.review ? hydrateReview(parsed.review) : null;
   return {
     ...parsed,
-    schemaVersion: 3,
+    schemaVersion: 4,
     packageLogicalId: parsed.packageLogicalId ??
       `legacy:${parsed.planId}:${parsed.packageId}`,
     revisionNumber: parsed.revisionNumber ?? 1,
@@ -334,15 +405,11 @@ export function parseStoredDispatch(value: string): DispatchRecord {
     pendingFeedback: parsed.pendingFeedback ?? [],
     revisions: (parsed.revisions ?? []).map((revision) => ({
       ...revision,
-      review: revision.review
-        ? {
-            ...revision.review,
-            acceptedWorktreeFingerprint:
-              revision.review.acceptedWorktreeFingerprint ?? null,
-          }
-        : null,
+      review: revision.review ? hydrateReview(revision.review) : null,
     })),
-    reviewRequired: parsed.reviewRequired ?? parsed.schemaVersion === 3,
+    activity: parsed.activity ?? [],
+    threadPresentationRevision: parsed.threadPresentationRevision ?? null,
+    reviewRequired: parsed.reviewRequired ?? parsed.schemaVersion >= 3,
     review,
   } as DispatchRecord;
 }

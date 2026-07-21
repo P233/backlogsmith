@@ -1,6 +1,7 @@
 import type {
   DispatchRecord,
   PlanRecord,
+  PlanningResult,
   PlanningState,
   TaskItem,
   WorkPackage,
@@ -13,6 +14,7 @@ import {
   generatedPlanSchema,
   incrementalPlanSchema,
   materializeFullPlan,
+  validatePlanRecord,
 } from "./plan-revisions";
 import type { RegisteredProject } from "./project-registry-service";
 import {
@@ -78,6 +80,14 @@ interface PlanningJob {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+export interface PlanItemUpdateInput {
+  acceptanceCriteria: string[];
+  packageLogicalId: string;
+  planId: string;
+  planItemId: string;
+  prompt: string;
+}
+
 function taskSignature(tasks: TaskItem[]): string {
   return tasks
     .filter((task) => task.status === "inbox")
@@ -138,6 +148,39 @@ function selectCandidatePackages(
     .map((item) => item.workPackage);
 }
 
+function planningResult(
+  basePlan: PlanRecord | null,
+  plan: PlanRecord,
+  tasks: TaskItem[],
+  completedAt: string,
+): PlanningResult {
+  const existingSourceIds = new Set(basePlan?.sourceTasks.map((task) => task.id) ?? []);
+  const existingPackageIds = new Set(
+    basePlan?.packages.map((workPackage) => workPackage.logicalId) ?? [],
+  );
+  return {
+    completedAt,
+    generationMode: plan.generationMode,
+    packageCount: plan.packages.length,
+    changes: tasks
+      .filter((task) => !existingSourceIds.has(task.id))
+      .map((task) => ({
+        taskId: task.id,
+        taskPreview: task.content.replace(/\s+/g, " ").trim().slice(0, 100),
+        placements: plan.packages.flatMap((workPackage, packageIndex) =>
+          workPackage.sourceTaskIds.includes(task.id)
+            ? [{
+                packageIndex,
+                packageLogicalId: workPackage.logicalId,
+                packageTitle: workPackage.title,
+                createdPackage: !existingPackageIds.has(workPackage.logicalId),
+              }]
+            : []
+        ),
+      })),
+  };
+}
+
 export class PlanningService {
   private readonly collectContext: (project: WorktreeContext) => Promise<RepositoryContextSnapshot>;
   private readonly collectContextFingerprint: (project: WorktreeContext) => Promise<string>;
@@ -170,8 +213,13 @@ export class PlanningService {
 
   getState(worktreeId: string | null): PlanningState {
     return worktreeId
-      ? this.states.get(worktreeId) ?? { status: "idle", requestedAt: null, error: null }
-      : { status: "idle", requestedAt: null, error: null };
+      ? this.states.get(worktreeId) ?? {
+          status: "idle",
+          requestedAt: null,
+          error: null,
+          lastResult: null,
+        }
+      : { status: "idle", requestedAt: null, error: null, lastResult: null };
   }
 
   request(registered: RegisteredProject): void {
@@ -197,6 +245,7 @@ export class PlanningService {
       status: job.running ? "running" : "scheduled",
       requestedAt,
       error: null,
+      lastResult: null,
     });
     if (!job.running) {
       job.timer = setTimeout(() => {
@@ -218,23 +267,97 @@ export class PlanningService {
     this.listener = null;
   }
 
+  updatePlanItem(
+    registered: RegisteredProject,
+    input: PlanItemUpdateInput,
+  ): PlanRecord {
+    const project = registered.selected;
+    const state = this.getState(project.worktreeId);
+    if (state.status === "scheduled" || state.status === "running") {
+      throw new Error("Wait for the current plan reorganization to finish");
+    }
+    const current = this.store.listPlans(project.worktreeId)[0] ?? null;
+    if (!current || current.id !== input.planId) {
+      throw new Error("The plan changed before this task update was saved");
+    }
+    const packageIndex = current.packages.findIndex(
+      (workPackage) => workPackage.logicalId === input.packageLogicalId,
+    );
+    if (packageIndex < 0) {
+      throw new Error("The selected package is no longer in the current plan");
+    }
+    if (this.store.listRepositoryDispatchLifecycle(project.repositoryId).some(
+      (dispatch) => dispatch.packageLogicalId === input.packageLogicalId,
+    )) {
+      throw new Error("A dispatched package must be revised through its review workflow");
+    }
+    const workPackage = current.packages[packageIndex]!;
+    const itemIndex = workPackage.tasks.findIndex((item) => item.id === input.planItemId);
+    if (itemIndex < 0) {
+      throw new Error("The selected task is no longer in this package");
+    }
+    const currentItem = workPackage.tasks[itemIndex]!;
+    if (
+      currentItem.prompt === input.prompt &&
+      currentItem.acceptanceCriteria.length === input.acceptanceCriteria.length &&
+      currentItem.acceptanceCriteria.every(
+        (criterion, index) => criterion === input.acceptanceCriteria[index],
+      )
+    ) {
+      return current;
+    }
+    const stored = this.store.getPlan(current.id, project.worktreeId);
+    if (!stored) {
+      throw new Error("The current plan context is unavailable");
+    }
+    const packages = [...current.packages];
+    const tasks = [...workPackage.tasks];
+    tasks[itemIndex] = {
+      ...currentItem,
+      prompt: input.prompt,
+      acceptanceCriteria: input.acceptanceCriteria,
+    };
+    packages[packageIndex] = { ...workPackage, tasks };
+    const revised: PlanRecord = {
+      ...current,
+      id: this.createId(),
+      parentPlanId: current.id,
+      generationMode: "manual",
+      packages,
+      createdAt: this.now().toISOString(),
+    };
+    validatePlanRecord(revised);
+    this.store.recordPlan(revised, stored.context, stored.threadId);
+    this.states.set(project.worktreeId, {
+      status: "idle",
+      requestedAt: state.requestedAt,
+      error: null,
+      lastResult: null,
+    });
+    this.publish();
+    return revised;
+  }
+
   private async run(worktreeId: string, job: PlanningJob): Promise<void> {
     job.running = true;
+    let lastResult: PlanningResult | null = null;
     do {
       job.rerun = false;
       this.states.set(worktreeId, {
         status: "running",
         requestedAt: this.states.get(worktreeId)?.requestedAt ?? this.now().toISOString(),
         error: null,
+        lastResult: null,
       });
       this.publish();
       try {
-        await this.execute(job.registered);
+        lastResult = await this.execute(job.registered) ?? lastResult;
       } catch (error) {
         this.states.set(worktreeId, {
           status: "failed",
           requestedAt: this.states.get(worktreeId)?.requestedAt ?? null,
           error: error instanceof Error ? error.message : String(error),
+          lastResult: null,
         });
       }
     } while (job.rerun && !this.stopped);
@@ -245,18 +368,19 @@ export class PlanningService {
         status: "idle",
         requestedAt: this.states.get(worktreeId)?.requestedAt ?? null,
         error: null,
+        lastResult,
       });
     }
     this.publish();
   }
 
-  private async execute(registered: RegisteredProject): Promise<void> {
+  private async execute(registered: RegisteredProject): Promise<PlanningResult | null> {
     const project = registered.selected;
     const tasks = this.store
       .listTasks(project.repositoryId)
       .filter((task) => task.status === "inbox");
     if (tasks.length === 0) {
-      return;
+      return null;
     }
     const signature = taskSignature(tasks);
     const taskCharacters = tasks.reduce((total, task) => total + task.content.length, 0);
@@ -283,7 +407,7 @@ export class PlanningService {
       context = await this.collectContext(project);
     }
     if (this.stopped) {
-      return;
+      return null;
     }
     const contextFingerprint = fingerprintRepositoryContext(context);
     const currentProject: WorktreeContext = {
@@ -389,7 +513,7 @@ export class PlanningService {
         lockedPackageLogicalIds: [...lockedPackageLogicalIds],
       });
       if (this.stopped) {
-        return;
+        return null;
       }
       try {
         const patch = incrementalPlanSchema.parse(generated.output);
@@ -418,7 +542,7 @@ export class PlanningService {
     }
     if (!record) {
       if (this.stopped) {
-        return;
+        return null;
       }
       const lockedPackages = (basePlan?.packages ?? []).filter((workPackage) =>
         lockedPackageLogicalIds.has(workPackage.logicalId) &&
@@ -459,10 +583,10 @@ export class PlanningService {
       threadId = generated.threadId;
     }
     if (this.stopped) {
-      return;
+      return null;
     }
     if (taskSignature(this.store.listTasks(project.repositoryId)) !== signature) {
-      return;
+      return null;
     }
     if (
       dispatchPlanningSignature(
@@ -470,7 +594,7 @@ export class PlanningService {
       ) !== initialDispatchSignature
     ) {
       this.request(registered);
-      return;
+      return null;
     }
     let latestContextFingerprint: string;
     try {
@@ -481,13 +605,14 @@ export class PlanningService {
       );
     }
     if (this.stopped) {
-      return;
+      return null;
     }
     if (latestContextFingerprint !== contextFingerprint) {
       this.request(registered);
-      return;
+      return null;
     }
     this.store.recordPlan(record, context, threadId);
+    return planningResult(basePlan, record, tasks, record.createdAt);
   }
 
   private publish(): void {

@@ -337,11 +337,17 @@ describe("ManagedWorktreeService", () => {
       const managedPath = managed.registered.selected.root;
       const otherManagedPath = otherManaged.registered.selected.root;
       managedPaths.push(managedPath, otherManagedPath);
+      expect(await manager.hasReviewableChanges({
+        worktreeId: managed.registered.selected.worktreeId,
+      })).toBe(false);
       await writeFile(join(managedPath, "feature.txt"), "after\n", "utf8");
       await writeFile(join(otherManagedPath, "other.txt"), "after\n", "utf8");
+      expect(await manager.hasReviewableChanges({
+        worktreeId: managed.registered.selected.worktreeId,
+      })).toBe(true);
 
       const dispatch: DispatchRecord = {
-        schemaVersion: 3,
+        schemaVersion: 4,
         id: dispatchId,
         providerId: "codex",
         repositoryId: base.selected.repositoryId,
@@ -361,7 +367,9 @@ describe("ManagedWorktreeService", () => {
         revisionFeedback: [],
         pendingFeedback: [],
         revisions: [],
+        activity: [],
         threadId: "thread-1",
+        threadPresentationRevision: null,
         turnId: "turn-1",
         model: "test-model",
         status: "completed",

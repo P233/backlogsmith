@@ -229,6 +229,18 @@ export class ManagedWorktreeService {
     );
   }
 
+  async hasReviewableChanges(
+    dispatch: Pick<DispatchRecord, "worktreeId">,
+  ): Promise<boolean> {
+    const managed = await this.registry.resolve(dispatch.worktreeId);
+    const status = await this.runGit(managed.selected.root, [
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+    ]);
+    return status.stdout.trim().length > 0;
+  }
+
   async evaluate(dispatch: DispatchRecord): Promise<MergeEvaluation> {
     if (dispatch.mergedAt) {
       return { status: "merged", detail: "Merged into the base worktree" };

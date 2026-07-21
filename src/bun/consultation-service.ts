@@ -58,6 +58,7 @@ export interface ConsultationExecutor {
 }
 
 interface ConsultationServiceDependencies {
+  assertPackagePresentationIdle?: (dispatchId: string) => void;
   collectContextFingerprint?: (project: WorktreeContext) => Promise<string>;
   createId?: () => string;
   now?: () => Date;
@@ -78,7 +79,9 @@ export class ConsultationService {
   }>();
   private readonly activeMutations = new Set<Promise<void>>();
   private readonly activeObservers = new Set<Promise<void>>();
+  private readonly activePackageTurns = new Map<string, number>();
   private readonly activeStarts = new Set<string>();
+  private readonly assertPackagePresentationIdle: (dispatchId: string) => void;
   private readonly cancelled = new Set<string>();
   private readonly collectContextFingerprint:
     (project: WorktreeContext) => Promise<string>;
@@ -93,6 +96,8 @@ export class ConsultationService {
     private readonly registry: ProjectRegistryService,
     dependencies: ConsultationServiceDependencies = {},
   ) {
+    this.assertPackagePresentationIdle =
+      dependencies.assertPackagePresentationIdle ?? (() => undefined);
     this.collectContextFingerprint = dependencies.collectContextFingerprint ??
       collectRepositoryContextFingerprint;
     this.createId = dependencies.createId ?? (() => crypto.randomUUID());
@@ -131,7 +136,13 @@ export class ConsultationService {
       throw new Error("This consultation is already starting");
     }
     this.activeStarts.add(startKey);
+    if (parsed.dispatchId) {
+      this.beginPackageTurn(parsed.dispatchId);
+    }
     try {
+      if (parsed.dispatchId) {
+        this.assertPackagePresentationIdle(parsed.dispatchId);
+      }
       if (parsed.dispatchId) {
         const existing = this.store.getPackageConsultation(parsed.dispatchId);
         if (existing) {
@@ -150,6 +161,9 @@ export class ConsultationService {
         this.activeMutations.delete(operation);
       }
     } finally {
+      if (parsed.dispatchId) {
+        this.endPackageTurn(parsed.dispatchId);
+      }
       this.activeStarts.delete(startKey);
     }
   }
@@ -174,12 +188,27 @@ export class ConsultationService {
       );
     }
     this.activeStarts.add(record.id);
-    const operation = this.executeContinue(record, parsed.question);
-    this.activeMutations.add(operation);
+    const packageDispatchId = record.scope.kind === "package"
+      ? record.scope.dispatchId
+      : null;
+    if (packageDispatchId) {
+      this.beginPackageTurn(packageDispatchId);
+    }
     try {
-      await operation;
+      if (packageDispatchId) {
+        this.assertPackagePresentationIdle(packageDispatchId);
+      }
+      const operation = this.executeContinue(record, parsed.question);
+      this.activeMutations.add(operation);
+      try {
+        await operation;
+      } finally {
+        this.activeMutations.delete(operation);
+      }
     } finally {
-      this.activeMutations.delete(operation);
+      if (packageDispatchId) {
+        this.endPackageTurn(packageDispatchId);
+      }
       this.activeStarts.delete(record.id);
     }
   }
@@ -320,6 +349,15 @@ export class ConsultationService {
     localTurnId: string,
     question: string,
   ): Promise<void> {
+    if (record.scope.kind === "package") {
+      const dispatch = this.store.getDispatch(record.scope.dispatchId);
+      if (dispatch && dispatch.threadPresentationRevision !== null) {
+        this.store.updateDispatch({
+          ...dispatch,
+          threadPresentationRevision: null,
+        });
+      }
+    }
     let execution: ConsultationExecution;
     try {
       execution = record.threadId
@@ -481,14 +519,35 @@ export class ConsultationService {
   }
 
   assertPackageMutationAllowed(dispatchId: string): void {
-    const consultation = this.store.getPackageConsultation(dispatchId);
-    if (
-      consultation?.status === "starting" ||
-      consultation?.status === "running"
-    ) {
+    if (this.isPackageTurnActive(dispatchId)) {
       throw new Error(
         "Wait for the active package discussion to finish before requesting changes",
       );
+    }
+  }
+
+  isPackageTurnActive(dispatchId: string): boolean {
+    const consultation = this.store.getPackageConsultation(dispatchId);
+    return (
+      this.activePackageTurns.has(dispatchId) ||
+      consultation?.status === "starting" ||
+      consultation?.status === "running"
+    );
+  }
+
+  private beginPackageTurn(dispatchId: string): void {
+    this.activePackageTurns.set(
+      dispatchId,
+      (this.activePackageTurns.get(dispatchId) ?? 0) + 1,
+    );
+  }
+
+  private endPackageTurn(dispatchId: string): void {
+    const remaining = (this.activePackageTurns.get(dispatchId) ?? 1) - 1;
+    if (remaining > 0) {
+      this.activePackageTurns.set(dispatchId, remaining);
+    } else {
+      this.activePackageTurns.delete(dispatchId);
     }
   }
 

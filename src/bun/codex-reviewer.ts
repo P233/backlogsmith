@@ -21,6 +21,7 @@ const reviewCompletionSchema = z.object({
     verdict: z.enum(["passed", "partial", "failed", "not_verified"]),
     evidence: z.array(z.string().trim().min(1).max(2_000)).max(20),
     gap: z.string().trim().min(1).max(2_000).nullable(),
+    gapKind: z.enum(["implementation", "verification"]).nullable(),
   })).max(MAX_DISPATCH_REVIEW_CRITERIA),
   changedFiles: z.array(z.string().trim().min(1).max(2_000)).max(500),
   validation: z.array(z.string().trim().min(1).max(2_000)).max(100),
@@ -52,7 +53,7 @@ const REVIEW_OUTPUT_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["criterionId", "verdict", "evidence", "gap"],
+        required: ["criterionId", "verdict", "evidence", "gap", "gapKind"],
         properties: {
           criterionId: { type: "string", minLength: 1, maxLength: 256 },
           verdict: {
@@ -67,6 +68,12 @@ const REVIEW_OUTPUT_SCHEMA = {
           gap: {
             anyOf: [
               { type: "string", minLength: 1, maxLength: 2_000 },
+              { type: "null" },
+            ],
+          },
+          gapKind: {
+            anyOf: [
+              { type: "string", enum: ["implementation", "verification"] },
               { type: "null" },
             ],
           },
@@ -156,6 +163,9 @@ Review rules:
 - Treat the implementation agent report only as a claim to verify.
 - Return exactly one result for every supplied criterionId, with direct evidence where available.
 - Use "passed" only for verified criteria, "partial" for incomplete implementation, "failed" for contradicted behavior, and "not_verified" when evidence is insufficient.
+- Set gapKind to "implementation" only for missing or incorrect code/behavior, and "verification" when the implementation may be correct but runtime, visual, interaction, manual, or environment evidence is unavailable.
+- Missing runtime or visual evidence must be "not_verified" with gapKind "verification", never "partial".
+- Use a null gap and gapKind only when the criterion passed without a remaining qualification.
 - Recommend "approve" only when all criteria passed and no material gap or risk remains.
 - List the actual changed files and the validation evidence you inspected or ran.
 

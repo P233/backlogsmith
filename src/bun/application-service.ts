@@ -14,6 +14,15 @@ import type { TaskService } from "./task-service";
 const pathSchema = z.string().trim().min(1).max(4096);
 const worktreeIdSchema = z.string().uuid();
 const dispatchIdSchema = z.string().uuid();
+const planItemUpdateSchema = z.object({
+  planId: z.string().trim().min(1).max(256),
+  packageLogicalId: z.string().trim().min(1).max(256),
+  planItemId: z.string().trim().min(1).max(256),
+  prompt: z.string().trim().min(1).max(12_000),
+  acceptanceCriteria: z.array(
+    z.string().trim().min(1).max(1_000),
+  ).min(1).max(12),
+});
 
 export class ApplicationService {
   private discoveredProjects: ApplicationSnapshot["discoveredProjects"] = [];
@@ -107,6 +116,12 @@ export class ApplicationService {
     return this.getSnapshot();
   }
 
+  async updatePlanItem(input: unknown): Promise<ApplicationSnapshot> {
+    const registered = await this.requireSelection();
+    this.planning.updatePlanItem(registered, planItemUpdateSchema.parse(input));
+    return this.getSnapshot();
+  }
+
   async startDispatch(input: unknown): Promise<ApplicationSnapshot> {
     await this.dispatch.start(await this.requireSelection(), input);
     return this.getSnapshot();
@@ -134,6 +149,14 @@ export class ApplicationService {
     const { dispatch } = await this.requireSelectedDispatch(input);
     this.consultations.assertPackageMutationAllowed(dispatch.id);
     await this.dispatch.requestChanges(input);
+    return this.getSnapshot();
+  }
+
+  async setDispatchCriterionVerification(
+    input: unknown,
+  ): Promise<ApplicationSnapshot> {
+    await this.requireSelectedDispatch(input);
+    this.dispatch.setCriterionVerification(input);
     return this.getSnapshot();
   }
 
@@ -173,6 +196,24 @@ export class ApplicationService {
       throw new Error("This dispatch does not have a Codex task yet");
     }
     return dispatch.threadId;
+  }
+
+  async prepareCodexThread(input: unknown): Promise<string> {
+    const { dispatch } = await this.requireSelectedDispatch(input);
+    if (!dispatch.threadId) {
+      throw new Error("This dispatch does not have a Codex task yet");
+    }
+    if (this.consultations.isPackageTurnActive(dispatch.id)) {
+      throw new Error(
+        "Wait for the active package discussion to finish before opening it in Codex",
+      );
+    }
+    return await this.dispatch.prepareThreadForViewing({ dispatchId: dispatch.id });
+  }
+
+  async getDispatchWorktreePath(input: unknown): Promise<string> {
+    const { dispatch } = await this.requireSelectedDispatch(input);
+    return dispatch.worktreePath;
   }
 
   publishCurrent(): void {

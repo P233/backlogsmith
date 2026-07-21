@@ -97,14 +97,102 @@ describe("persisted record compatibility", () => {
 
     expect(dispatch.packageLogicalId).toBe(`legacy:${planId}:legacy-package`);
     expect(dispatch).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       revisionNumber: 1,
       revisionStartedAt: "2026-07-16T12:00:00.000Z",
       revisionFeedback: [],
       pendingFeedback: [],
       revisions: [],
+      activity: [],
+      threadPresentationRevision: null,
       reviewRequired: false,
       review: null,
+    });
+  });
+
+  test("rehydrates legacy runtime gaps as pending verification", () => {
+    const dispatch = parseStoredDispatch(JSON.stringify({
+      schemaVersion: 4,
+      id: "d4978442-f4bd-43ad-8db2-69784a84990f",
+      providerId: "codex",
+      repositoryId: "94bed121-3498-477e-bfa2-6842da2dd459",
+      baseWorktreeId: "ee81d076-8b94-48c1-87a7-ff1b49406799",
+      worktreeId: "71715187-2435-4185-ad57-9487ad0bfbc0",
+      worktreePath: "/repo-feature",
+      branch: "backlogsmith/review-ui",
+      planId,
+      planTitle: "Review plan",
+      packageId: "review-ui",
+      packageLogicalId: "review-ui",
+      packageTitle: "Review UI",
+      repositoryHead: "abc123",
+      items: [{
+        planItemIndex: 0,
+        title: "Refine the row actions",
+        prompt: "Keep row actions usable at every width.",
+        acceptanceCriteria: ["Row actions remain clickable and aligned"],
+      }],
+      revisionNumber: 1,
+      revisionStartedAt: "2026-07-18T10:00:00.000Z",
+      revisionFeedback: [],
+      pendingFeedback: [],
+      revisions: [],
+      activity: [],
+      threadId: "implementation-thread",
+      threadPresentationRevision: null,
+      turnId: "implementation-turn",
+      model: "implementation-model",
+      status: "completed",
+      agentOutcome: "succeeded",
+      finalResponse: "Implemented the row actions.",
+      validation: [],
+      risks: [],
+      reviewRequired: true,
+      review: {
+        status: "completed",
+        requestedAt: "2026-07-18T10:05:00.000Z",
+        completedAt: "2026-07-18T10:06:00.000Z",
+        acceptedAt: null,
+        threadId: "review-thread",
+        model: "review-model",
+        summary: "The source is present but runtime behavior was not observed.",
+        recommendation: "changes_required",
+        criteria: [{
+          criterionId: "0:0",
+          source: "package",
+          planItemIndex: 0,
+          planItemTitle: "Refine the row actions",
+          criterion: "Row actions remain clickable and aligned",
+          verdict: "partial",
+          evidence: ["The row action implementation is present"],
+          gap:
+            "No rendered/runtime verification of row action hit-area overlap or vertical alignment was performed.",
+        }],
+        changedFiles: ["src/Row.tsx"],
+        validation: [],
+        gaps: [],
+        risks: [],
+        worktreeFingerprint: "review-fingerprint",
+        acceptedWorktreeFingerprint: null,
+        error: null,
+      },
+      error: null,
+      mergeStatus: "unavailable",
+      mergeDetail: "Independent review found gaps",
+      mergedAt: null,
+      mergeCommit: null,
+      transitions: [],
+      createdAt: "2026-07-18T10:00:00.000Z",
+      updatedAt: "2026-07-18T10:06:00.000Z",
+    }));
+
+    expect(dispatch.review).toMatchObject({
+      recommendation: "manual_review",
+      criteria: [{
+        verdict: "not_verified",
+        gapKind: "verification",
+        manualVerification: null,
+      }],
     });
   });
 });

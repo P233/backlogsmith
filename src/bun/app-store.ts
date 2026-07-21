@@ -11,6 +11,7 @@ import type {
   WorktreeRecord,
   WorktreeState,
 } from "../shared/rpc";
+import { settleDispatchActivity } from "../shared/rpc";
 import {
   parseStoredConsultation,
   parseStoredDispatch,
@@ -63,6 +64,7 @@ interface PlanRow {
 
 interface StoredPlanRow extends PlanRow {
   context_json: string;
+  thread_id: string;
 }
 
 interface DispatchRow {
@@ -87,6 +89,7 @@ interface ColumnRow {
 export interface StoredPlan {
   plan: PlanRecord;
   context: RepositoryContextSnapshot;
+  threadId: string;
 }
 
 function mapRepository(row: RepositoryRow): RepositoryRecord {
@@ -434,7 +437,7 @@ export class AppStore {
   getPlan(id: string, worktreeId: string): StoredPlan | null {
     const row = this.database
       .query<StoredPlanRow, [string, string]>(
-        `SELECT repository_id, worktree_id, project_path, plan_json, context_json
+        `SELECT repository_id, worktree_id, project_path, plan_json, context_json, thread_id
          FROM plans
          WHERE id = ? AND worktree_id = ?`,
       )
@@ -443,6 +446,7 @@ export class AppStore {
       ? {
           plan: mapPlan(row),
           context: parseStoredRepositoryContext(row.context_json),
+          threadId: row.thread_id,
         }
       : null;
   }
@@ -723,6 +727,12 @@ export class AppStore {
       const updated: DispatchRecord = {
         ...dispatch,
         status: "interrupted",
+        activity: settleDispatchActivity(
+          dispatch.activity,
+          dispatch.revisionNumber,
+          "failed",
+          updatedAt,
+        ),
         error: message,
         pendingFeedback,
         updatedAt,

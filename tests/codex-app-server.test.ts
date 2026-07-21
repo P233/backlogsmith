@@ -128,10 +128,13 @@ describe("CodexAppServerClient", () => {
       () => [process.execPath, fixture, "--delayed-workspace-start"],
       { turnStartRequestTimeoutMs: 10 },
     );
+    const activity: unknown[] = [];
     const turn = await client.startWorkspaceTurn(
       "fake-codex",
       "/repo",
       "Implement the approved item",
+      undefined,
+      (event) => activity.push(event),
     );
     expect(turn).toMatchObject({
       threadId: "thread-workspace",
@@ -140,6 +143,34 @@ describe("CodexAppServerClient", () => {
     await expect(turn.completion).resolves.toBe(
       "Implemented the approved plan items and ran tests.",
     );
+    expect(activity).toEqual([
+      expect.objectContaining({
+        type: "item-started",
+        turnId: "turn-workspace",
+        item: expect.objectContaining({
+          id: "command-turn-workspace",
+          type: "commandExecution",
+        }),
+      }),
+      expect.objectContaining({
+        type: "plan-updated",
+        turnId: "turn-workspace",
+        plan: [{ step: "Run focused tests", status: "inProgress" }],
+      }),
+      expect.objectContaining({
+        type: "item-completed",
+        turnId: "turn-workspace",
+        item: expect.objectContaining({
+          id: "command-turn-workspace",
+          type: "commandExecution",
+        }),
+      }),
+      expect.objectContaining({
+        type: "item-completed",
+        turnId: "turn-workspace",
+        item: expect.objectContaining({ type: "agentMessage" }),
+      }),
+    ]);
   });
 
   test("reports an unconfirmed timed-out workspace turn as uncertain", async () => {
@@ -182,6 +213,34 @@ describe("CodexAppServerClient", () => {
       turnId: "turn-workspace-2",
       model: "gpt-5.3-codex-spark",
     });
+    await expect(revision.completion).resolves.toBe(
+      "Implemented the approved plan items and ran tests.",
+    );
+  });
+
+  test("appends a readable report and restores the workspace thread", async () => {
+    client = new CodexAppServerClient(() => [process.execPath, fixture]);
+    const initial = await client.startWorkspaceTurn(
+      "fake-codex",
+      "/repo",
+      "Implement the approved item",
+    );
+    await initial.completion;
+
+    await expect(client.appendReadableReportTurn(
+      "fake-codex",
+      initial.threadId,
+      "/repo",
+      "# Package result\n\nReadable summary.",
+    )).resolves.toBeUndefined();
+
+    const revision = await client.startWorkspaceFollowupTurn(
+      "fake-codex",
+      initial.threadId,
+      "/repo",
+      "Apply one more change",
+    );
+    expect(revision.threadId).toBe(initial.threadId);
     await expect(revision.completion).resolves.toBe(
       "Implemented the approved plan items and ran tests.",
     );

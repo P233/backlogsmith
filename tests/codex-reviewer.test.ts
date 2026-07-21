@@ -4,7 +4,7 @@ import type { DispatchRecord } from "../src/shared/rpc";
 
 function dispatch(): DispatchRecord {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     id: "d4978442-f4bd-43ad-8db2-69784a84990f",
     providerId: "codex",
     repositoryId: "94bed121-3498-477e-bfa2-6842da2dd459",
@@ -29,7 +29,9 @@ function dispatch(): DispatchRecord {
     revisionFeedback: [],
     pendingFeedback: [],
     revisions: [],
+    activity: [],
     threadId: "implementation-thread",
+    threadPresentationRevision: null,
     turnId: "implementation-turn",
     model: "implementation-model",
     status: "completed",
@@ -78,6 +80,7 @@ describe("CodexReviewer", () => {
         verdict: "passed" as const,
         evidence: ["Verified in the focused test fixture"],
         gap: null,
+        gapKind: null,
       }))
     );
     let schema: Record<string, unknown> | null = null;
@@ -125,6 +128,7 @@ describe("CodexReviewer", () => {
               verdict: "passed",
               evidence: ["tests/recovery.test.ts covers retry behavior"],
               gap: null,
+              gapKind: null,
             }],
             changedFiles: ["src/recovery.ts", "tests/recovery.test.ts"],
             validation: ["Focused recovery tests passed"],
@@ -199,12 +203,14 @@ describe("CodexReviewer", () => {
                 verdict: "passed",
                 evidence: ["Recovery tests pass"],
                 gap: null,
+                gapKind: null,
               },
               {
                 criterionId: "revision:7d438930-604f-4bb5-949b-6d1e9f6d52c0",
                 verdict: "passed",
                 evidence: ["The retry action is disabled during recovery"],
                 gap: null,
+                gapKind: null,
               },
             ],
             changedFiles: ["src/recovery.ts"],

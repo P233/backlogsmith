@@ -2,6 +2,7 @@ import { Electroview } from "electrobun/view";
 import type {
   ApplicationSnapshot,
   BacklogSmithRPC,
+  ConfirmationRequest,
   TaskStatus,
   ValidationSnapshot,
 } from "../shared/rpc";
@@ -45,6 +46,8 @@ export const desktopApi = {
   getApplicationState: () => requests().getApplicationState({}),
   refreshProjects: () => requests().refreshProjects({}),
   chooseProjectDirectory: () => requests().chooseProjectDirectory({}),
+  confirmAction: (request: ConfirmationRequest) =>
+    requests().confirmAction(request),
   openProject: (path: string) => requests().openProject({ path }),
   selectWorktree: (worktreeId: string) => requests().selectWorktree({ worktreeId }),
   createTask: (content: string) => requests().createTask({ content }),
@@ -52,6 +55,13 @@ export const desktopApi = {
     requests().setTaskStatus({ id, status }),
   deleteTask: (id: string) => requests().deleteTask({ id }),
   replan: () => requests().replan({}),
+  updatePlanItem: (params: {
+    acceptanceCriteria: string[];
+    packageLogicalId: string;
+    planId: string;
+    planItemId: string;
+    prompt: string;
+  }) => requests().updatePlanItem(params),
   startDispatch: (planId: string, packageId: string) =>
     requests().startDispatch({ planId, packageId }),
   cancelDispatch: (dispatchId: string) =>
@@ -62,6 +72,17 @@ export const desktopApi = {
     requests().acceptDispatchReview({ dispatchId }),
   requestDispatchChanges: (dispatchId: string, content: string) =>
     requests().requestDispatchChanges({ dispatchId, content }),
+  setDispatchCriterionVerification: (
+    dispatchId: string,
+    criterionId: string,
+    verdict: "passed" | "failed" | null,
+    evidence: string,
+  ) => requests().setDispatchCriterionVerification({
+    dispatchId,
+    criterionId,
+    verdict,
+    evidence,
+  }),
   startConsultation: (question: string, dispatchId?: string) =>
     requests().startConsultation({
       question,
@@ -75,6 +96,8 @@ export const desktopApi = {
     requests().mergeDispatch({ dispatchId }),
   openCodexTask: (dispatchId: string) =>
     requests().openCodexTask({ dispatchId }),
+  openDispatchWorktree: (dispatchId: string) =>
+    requests().openDispatchWorktree({ dispatchId }),
   subscribeValidation(listener: (snapshot: ValidationSnapshot) => void) {
     validationListeners.add(listener);
     return () => {

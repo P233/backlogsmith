@@ -1,9 +1,23 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircleIcon,
+  ArrowLeft01Icon,
+  BubbleChatIcon,
+  CancelCircleIcon,
+  CheckmarkCircle02Icon,
+  CircleDotIcon,
+  CodeIcon,
+  GitMergeIcon,
+  SearchList01Icon,
+} from "@hugeicons/core-free-icons";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { effectiveReviewCriterionVerdict } from "../shared/rpc";
 import type {
   DispatchRecord,
+  DispatchReviewCriterion,
   ReviewCriterionVerdict,
   ReviewRecommendation,
 } from "../shared/rpc";
+import { AppIcon } from "./AppIcon";
 
 const verdictLabels: Record<ReviewCriterionVerdict, string> = {
   passed: "Passed",
@@ -26,9 +40,37 @@ interface DispatchReviewViewProps {
   onDiscuss: (dispatch: DispatchRecord) => void;
   onMerge: (dispatch: DispatchRecord) => Promise<void>;
   onOpenThread: (dispatch: DispatchRecord) => Promise<void>;
-  onRequestChanges: (dispatch: DispatchRecord, content: string) => Promise<boolean>;
   onReviewAgain: (dispatch: DispatchRecord) => Promise<void>;
+  onSetCriterionVerification: (
+    dispatch: DispatchRecord,
+    criterionId: string,
+    verdict: "passed" | "failed" | null,
+    evidence: string,
+  ) => Promise<boolean>;
 }
+
+type ReviewTaskStatus = "changes_required" | "manual_review" | "passed";
+
+function reviewTaskStatus(criteria: DispatchReviewCriterion[]): ReviewTaskStatus {
+  if (criteria.some((criterion) => {
+    const verdict = effectiveReviewCriterionVerdict(criterion);
+    return verdict === "failed" || verdict === "partial";
+  })) {
+    return "changes_required";
+  }
+  if (criteria.some((criterion) =>
+    effectiveReviewCriterionVerdict(criterion) === "not_verified"
+  )) {
+    return "manual_review";
+  }
+  return "passed";
+}
+
+const taskStatusLabels: Record<ReviewTaskStatus, string> = {
+  changes_required: "Changes required",
+  manual_review: "Manual check required",
+  passed: "Verified",
+};
 
 function ReviewList({
   empty,
@@ -45,9 +87,13 @@ function ReviewList({
 function CriterionEvidence({
   evidence,
   gap,
+  gapKind,
+  resolved,
 }: {
   evidence: string[];
   gap: string | null;
+  gapKind: DispatchReviewCriterion["gapKind"];
+  resolved: boolean;
 }) {
   return (
     <>
@@ -59,12 +105,187 @@ function CriterionEvidence({
         />
       </div>
       {gap ? (
-        <div className="bs-review-criterion__gap">
-          <strong>Gap</strong>
+        <div
+          className="bs-review-criterion__gap"
+          data-gap-kind={gapKind}
+          data-resolved={resolved}
+        >
+          <strong>
+            {resolved
+              ? "Original reviewer note"
+              : gapKind === "verification"
+                ? "Verification needed"
+                : "Implementation gap"}
+          </strong>
           <p>{gap}</p>
         </div>
       ) : null}
     </>
+  );
+}
+
+function CriterionCard({
+  busy,
+  criterion,
+  dispatch,
+  editable,
+  index,
+  onSetVerification,
+}: {
+  busy: boolean;
+  criterion: DispatchReviewCriterion;
+  dispatch: DispatchRecord;
+  editable: boolean;
+  index: number;
+  onSetVerification: DispatchReviewViewProps["onSetCriterionVerification"];
+}) {
+  const [manualEvidence, setManualEvidence] = useState(
+    criterion.manualVerification?.evidence ?? "",
+  );
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const effectiveVerdict = effectiveReviewCriterionVerdict(criterion);
+  const canVerifyManually = criterion.gapKind === "verification";
+
+  useEffect(() => {
+    setManualEvidence(criterion.manualVerification?.evidence ?? "");
+    setFeedback(null);
+  }, [criterion.manualVerification]);
+
+  async function saveManualVerification(verdict: "passed" | "failed") {
+    const evidence = manualEvidence.trim();
+    if (!evidence) {
+      setFeedback("Describe what you checked and observed.");
+      return;
+    }
+    setFeedback(null);
+    setFeedback(
+      await onSetVerification(dispatch, criterion.criterionId, verdict, evidence)
+        ? "Manual verification saved."
+        : "Manual verification could not be saved.",
+    );
+  }
+
+  async function clearManualVerification() {
+    setFeedback(null);
+    if (await onSetVerification(dispatch, criterion.criterionId, null, "")) {
+      setManualEvidence("");
+      setFeedback("Manual verification cleared.");
+    } else {
+      setFeedback("Manual verification could not be cleared.");
+    }
+  }
+
+  return (
+    <article className="bs-review-criterion" data-verdict={effectiveVerdict}>
+      <div className="bs-review-criterion__marker" aria-hidden="true">
+        <AppIcon
+          icon={effectiveVerdict === "passed" ? CheckmarkCircle02Icon : CircleDotIcon}
+          size={15}
+        />
+      </div>
+      <div className="bs-review-criterion__body">
+        <div className="bs-review-criterion__heading">
+          <div>
+            <span>Criterion {index + 1}</span>
+            <strong>{criterion.criterion}</strong>
+          </div>
+          <span>
+            {criterion.manualVerification ? "Manual · " : ""}
+            {verdictLabels[effectiveVerdict]}
+          </span>
+        </div>
+        {criterion.verdict === "passed" && !criterion.manualVerification ? (
+          <details className="bs-review-criterion__details">
+            <summary>Evidence</summary>
+            <CriterionEvidence
+              evidence={criterion.evidence}
+              gap={criterion.gap}
+              gapKind={criterion.gapKind}
+              resolved={criterion.manualVerification !== null}
+            />
+          </details>
+        ) : (
+          <div className="bs-review-criterion__attention">
+            <CriterionEvidence
+              evidence={criterion.evidence}
+              gap={criterion.gap}
+              gapKind={criterion.gapKind}
+              resolved={criterion.manualVerification !== null}
+            />
+          </div>
+        )}
+        {criterion.manualVerification ? (
+          <div
+            className="bs-review-criterion__manual-result"
+            data-verdict={criterion.manualVerification.verdict}
+          >
+            <strong>Manual verification</strong>
+            <p>{criterion.manualVerification.evidence}</p>
+            <time dateTime={criterion.manualVerification.verifiedAt}>
+              {new Date(criterion.manualVerification.verifiedAt).toLocaleString()}
+            </time>
+          </div>
+        ) : null}
+        {canVerifyManually && editable ? (
+          <details className="bs-review-criterion__manual">
+            <summary>
+              {criterion.manualVerification
+                ? "Update manual verification"
+                : "Record manual verification"}
+            </summary>
+            <div>
+              <label htmlFor={`manual-verification-${criterion.criterionId}`}>
+                What did you check?
+              </label>
+              <textarea
+                id={`manual-verification-${criterion.criterionId}`}
+                value={manualEvidence}
+                disabled={busy}
+                maxLength={2_000}
+                rows={3}
+                placeholder="Describe the runtime, visual, or interaction check and what you observed…"
+                onChange={(event) => {
+                  setManualEvidence(event.target.value);
+                  setFeedback(null);
+                }}
+              />
+              <div className="bs-review-criterion__manual-actions">
+                {criterion.manualVerification ? (
+                  <button
+                    className="bs-button bs-button--ghost"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void clearManualVerification()}
+                  >
+                    <AppIcon icon={CancelCircleIcon} />
+                    Clear
+                  </button>
+                ) : null}
+                <button
+                  className="bs-button bs-button--secondary"
+                  type="button"
+                  disabled={busy || !manualEvidence.trim()}
+                  onClick={() => void saveManualVerification("failed")}
+                >
+                  <AppIcon icon={AlertCircleIcon} />
+                  Mark failed
+                </button>
+                <button
+                  className="bs-button bs-button--primary"
+                  type="button"
+                  disabled={busy || !manualEvidence.trim()}
+                  onClick={() => void saveManualVerification("passed")}
+                >
+                  <AppIcon icon={CheckmarkCircle02Icon} />
+                  Confirm passed
+                </button>
+              </div>
+              {feedback ? <p role="status">{feedback}</p> : null}
+            </div>
+          </details>
+        ) : null}
+      </div>
+    </article>
   );
 }
 
@@ -76,10 +297,9 @@ export function DispatchReviewView({
   onDiscuss,
   onMerge,
   onOpenThread,
-  onRequestChanges,
   onReviewAgain,
+  onSetCriterionVerification,
 }: DispatchReviewViewProps) {
-  const [feedback, setFeedback] = useState("");
   const headingRef = useRef<HTMLHeadingElement>(null);
   const review = dispatch.review;
   const counts = useMemo(() => {
@@ -91,68 +311,72 @@ export function DispatchReviewView({
       total: review?.criteria.length ?? 0,
     };
     for (const criterion of review?.criteria ?? []) {
-      initial[criterion.verdict] += 1;
+      initial[effectiveReviewCriterionVerdict(criterion)] += 1;
     }
     return initial;
   }, [review?.criteria]);
+  const taskGroups = useMemo(() => dispatch.items.map((item) => {
+    const criteria = review?.criteria.filter((criterion) =>
+      criterion.source === "package" &&
+      criterion.planItemIndex === item.planItemIndex
+    ) ?? [];
+    return {
+      criteria,
+      item,
+      status: reviewTaskStatus(criteria),
+    };
+  }), [dispatch.items, review?.criteria]);
+  const revisionCriteria = useMemo(
+    () => review?.criteria.filter((criterion) => criterion.source === "revision") ?? [],
+    [review?.criteria],
+  );
+  const verifiedTaskCount = taskGroups.filter((group) =>
+    group.criteria.length > 0 && group.status === "passed"
+  ).length;
   const isBusy = busyAction !== null;
   const reviewBusy = busyAction === `review:${dispatch.id}` ||
     review?.status === "running";
   const acceptBusy = busyAction === `accept-review:${dispatch.id}`;
   const mergeBusy = busyAction === `merge:${dispatch.id}`;
-  const requestChangesBusy = busyAction === `request-changes:${dispatch.id}`;
-  const revisionActive = dispatch.status === "starting" || dispatch.status === "running";
-  const canRequestChanges = dispatch.threadId !== null &&
+  const openThreadBusy = busyAction === `open-codex:${dispatch.id}`;
+  const reviewEditable = review?.status === "completed" &&
+    dispatch.pendingFeedback.length === 0 &&
     dispatch.mergeCommit === null &&
-    dispatch.mergedAt === null &&
-    dispatch.review?.status !== "accepted" &&
-    (
-      dispatch.status === "starting" ||
-      dispatch.status === "running" ||
-      dispatch.status === "completed" ||
-      dispatch.status === "blocked" ||
-      dispatch.status === "failed" ||
-      dispatch.status === "cancelled" ||
-      dispatch.status === "interrupted"
-    );
+    dispatch.mergedAt === null;
+  const revisionActive = dispatch.status === "starting" || dispatch.status === "running";
+  const implementationActive = revisionActive || dispatch.status === "cancelling";
+  const implementationStatusLabel = dispatch.status === "starting"
+    ? "Starting implementation"
+    : dispatch.status === "cancelling"
+      ? "Cancelling implementation"
+      : "Implementation in progress";
   const canRunReview = dispatch.status === "completed" &&
     dispatch.agentOutcome === "succeeded" &&
     dispatch.pendingFeedback.length === 0 &&
     dispatch.mergedAt === null;
+  const reviewDetail = review?.status === "completed" && review.recommendation
+    ? review.recommendation === "approve"
+      ? "All acceptance criteria are verified; user acceptance is required"
+      : review.recommendation === "manual_review"
+        ? "Implementation review is complete; manual verification is still required"
+        : "Independent review found implementation gaps"
+    : dispatch.mergeDetail;
 
   useEffect(() => {
     headingRef.current?.focus();
   }, [dispatch.id]);
 
-  async function handleRequestChanges(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const content = feedback.trim();
-    if (!content && dispatch.pendingFeedback.length === 0) {
-      return;
-    }
-    if (await onRequestChanges(dispatch, content)) {
-      setFeedback("");
-    }
-  }
-
   return (
     <section className="bs-review" aria-labelledby="review-heading">
-      <header className="bs-review__header">
-        <div className="bs-review__heading">
-          <button
-            className="bs-review__back"
-            type="button"
-            onClick={onBack}
-          >
-            <span aria-hidden="true">←</span>
-            Plan
-          </button>
-          <span className="bs-section-label">Acceptance review</span>
-          <h1 id="review-heading" ref={headingRef} tabIndex={-1}>
-            {dispatch.packageTitle}
-          </h1>
-          <p>Revision {dispatch.revisionNumber} · {dispatch.mergeDetail}</p>
-        </div>
+      <div className="bs-review__toolbar">
+        <button
+          className="bs-review__back"
+          type="button"
+          onClick={onBack}
+        >
+          <AppIcon icon={ArrowLeft01Icon} />
+          Plan
+        </button>
         <div className="bs-review__actions">
           {dispatch.threadId &&
               dispatch.status !== "starting" &&
@@ -161,20 +385,28 @@ export function DispatchReviewView({
             <button
               className="bs-button bs-button--ghost"
               type="button"
+              aria-label="Discuss this package with Codex (code read-only)"
+              title="Discuss this package with Codex without changing files"
               disabled={isBusy}
               onClick={() => onDiscuss(dispatch)}
             >
+              <AppIcon icon={BubbleChatIcon} />
               Discuss
             </button>
           ) : null}
-          {dispatch.threadId && review?.status !== "accepted" && dispatch.mergedAt === null ? (
+          {dispatch.threadId &&
+              !implementationActive &&
+              review?.status !== "accepted" &&
+              dispatch.mergedAt === null ? (
             <button
               className="bs-button bs-button--ghost"
               type="button"
+              title="Open this package’s existing Codex conversation"
               disabled={isBusy}
               onClick={() => void onOpenThread(dispatch)}
             >
-              Continue in Codex
+              <AppIcon icon={CodeIcon} />
+              {openThreadBusy ? "Preparing…" : "Open in Codex"}
             </button>
           ) : null}
           {review?.status !== "accepted" && canRunReview ? (
@@ -184,6 +416,7 @@ export function DispatchReviewView({
               disabled={isBusy || reviewBusy}
               onClick={() => void onReviewAgain(dispatch)}
             >
+              <AppIcon icon={SearchList01Icon} />
               {reviewBusy ? "Reviewing…" : review ? "Review again" : "Run review"}
             </button>
           ) : null}
@@ -194,6 +427,7 @@ export function DispatchReviewView({
               disabled={isBusy}
               onClick={() => void onAccept(dispatch)}
             >
+              <AppIcon icon={CheckmarkCircle02Icon} />
               {acceptBusy ? "Preparing commit…" : "Accept & prepare merge"}
             </button>
           ) : null}
@@ -204,9 +438,20 @@ export function DispatchReviewView({
               disabled={isBusy}
               onClick={() => void onMerge(dispatch)}
             >
+              <AppIcon icon={GitMergeIcon} />
               {mergeBusy ? "Merging…" : "Merge into base"}
             </button>
           ) : null}
+        </div>
+      </div>
+
+      <header className="bs-review__header">
+        <div className="bs-review__heading">
+          <span className="bs-section-label">Acceptance review</span>
+          <h1 id="review-heading" ref={headingRef} tabIndex={-1}>
+            {dispatch.packageTitle}
+          </h1>
+          <p>Revision {dispatch.revisionNumber} · {reviewDetail}</p>
         </div>
       </header>
 
@@ -216,9 +461,9 @@ export function DispatchReviewView({
         data-status={review?.status ?? "pending"}
       >
         <div className="bs-review__status-primary">
-          <span>Review status</span>
+          <span>{!review && implementationActive ? "Run status" : "Review status"}</span>
           <strong>
-            {!review && "Not started"}
+            {!review && (implementationActive ? implementationStatusLabel : "Not started")}
             {review?.status === "running" && "Independent review in progress"}
             {review?.status === "failed" && "Review failed"}
             {review?.status === "completed" && review.recommendation &&
@@ -232,18 +477,26 @@ export function DispatchReviewView({
           />
         </div>
         <div>
-          <span>Criteria passed</span>
+          <span>Tasks verified</span>
+          <strong>{verifiedTaskCount} / {dispatch.items.length}</strong>
+        </div>
+        <div>
+          <span>Criteria verified</span>
           <strong>{counts.passed} / {counts.total}</strong>
         </div>
         <div>
-          <span>Incomplete</span>
-          <strong>{counts.partial + counts.failed}</strong>
-        </div>
-        <div>
-          <span>Unverified</span>
+          <span>Manual checks left</span>
           <strong>{counts.not_verified}</strong>
         </div>
       </div>
+
+      {review && review.criteria.length > 0 ? (
+        <p className="bs-review__count-explanation">
+          This package contains {dispatch.items.length} task
+          {dispatch.items.length === 1 ? "" : "s"} and {review.criteria.length} acceptance
+          {" "}criteria. Criteria measure verification coverage, not additional implementation tasks.
+        </p>
+      ) : null}
 
       {review?.error ? (
         <div className="bs-review__notice" data-status="failed" role="alert">
@@ -295,40 +548,72 @@ export function DispatchReviewView({
             </div>
             <span>{counts.passed} verified of {counts.total}</span>
           </header>
-          <ol>
-            {review.criteria.map((criterion) => (
-              <li key={criterion.criterionId}>
-                <article className="bs-review-criterion" data-verdict={criterion.verdict}>
-                  <div className="bs-review-criterion__marker" aria-hidden="true">
-                    {criterion.verdict === "passed" ? "✓" : "•"}
-                  </div>
-                  <div className="bs-review-criterion__body">
-                    <div className="bs-review-criterion__heading">
-                      <div>
-                        <span>
-                          {criterion.source === "revision"
-                            ? "Revision request"
-                            : `Task ${criterion.planItemIndex + 1}`}
-                        </span>
-                        <strong>{criterion.planItemTitle}</strong>
-                      </div>
-                      <span>{verdictLabels[criterion.verdict]}</span>
+          <ol className="bs-review-task-list">
+            {taskGroups.map((group, taskIndex) => (
+              <li key={group.item.planItemIndex}>
+                <section className="bs-review-task" data-status={group.status}>
+                  <header>
+                    <span>{String(taskIndex + 1).padStart(2, "0")}</span>
+                    <div>
+                      <small>Task {taskIndex + 1}</small>
+                      <strong>{group.item.title}</strong>
+                      <p>
+                        {group.criteria.filter((criterion) =>
+                          effectiveReviewCriterionVerdict(criterion) === "passed"
+                        ).length} of {group.criteria.length} criteria verified
+                      </p>
                     </div>
-                    <p className="bs-review-criterion__expectation">{criterion.criterion}</p>
-                    {criterion.verdict === "passed" ? (
-                      <details className="bs-review-criterion__details">
-                        <summary>Evidence</summary>
-                        <CriterionEvidence evidence={criterion.evidence} gap={criterion.gap} />
-                      </details>
-                    ) : (
-                      <div className="bs-review-criterion__attention">
-                        <CriterionEvidence evidence={criterion.evidence} gap={criterion.gap} />
-                      </div>
-                    )}
-                  </div>
-                </article>
+                    <span>{taskStatusLabels[group.status]}</span>
+                  </header>
+                  <ol>
+                    {group.criteria.map((criterion, criterionIndex) => (
+                      <li key={criterion.criterionId}>
+                        <CriterionCard
+                          busy={isBusy}
+                          criterion={criterion}
+                          dispatch={dispatch}
+                          editable={reviewEditable}
+                          index={criterionIndex}
+                          onSetVerification={onSetCriterionVerification}
+                        />
+                      </li>
+                    ))}
+                  </ol>
+                </section>
               </li>
             ))}
+            {revisionCriteria.length > 0 ? (
+              <li>
+                <section
+                  className="bs-review-task"
+                  data-status={reviewTaskStatus(revisionCriteria)}
+                >
+                  <header>
+                    <span>R</span>
+                    <div>
+                      <small>Package revisions</small>
+                      <strong>Requested changes</strong>
+                      <p>{revisionCriteria.length} additional criteria</p>
+                    </div>
+                    <span>{taskStatusLabels[reviewTaskStatus(revisionCriteria)]}</span>
+                  </header>
+                  <ol>
+                    {revisionCriteria.map((criterion, criterionIndex) => (
+                      <li key={criterion.criterionId}>
+                        <CriterionCard
+                          busy={isBusy}
+                          criterion={criterion}
+                          dispatch={dispatch}
+                          editable={reviewEditable}
+                          index={criterionIndex}
+                          onSetVerification={onSetCriterionVerification}
+                        />
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              </li>
+            ) : null}
           </ol>
         </section>
       ) : null}
@@ -344,8 +629,8 @@ export function DispatchReviewView({
             <ReviewList empty="No validation evidence was reported." items={review.validation} />
           </section>
           <section data-risk={review.gaps.length > 0}>
-            <h2>Remaining gaps</h2>
-            <ReviewList empty="No remaining gaps were reported." items={review.gaps} />
+            <h2>Reviewer-reported gaps</h2>
+            <ReviewList empty="No gaps were reported by the reviewer." items={review.gaps} />
           </section>
           <section data-risk={review.risks.length > 0}>
             <h2>Risks</h2>
@@ -369,50 +654,6 @@ export function DispatchReviewView({
             </section>
           </div>
         </details>
-      ) : null}
-
-      {canRequestChanges ? (
-        <form className="bs-review-feedback" onSubmit={(event) => void handleRequestChanges(event)}>
-          <div className="bs-review-feedback__heading">
-            <div>
-              <span className="bs-section-label">Package patch</span>
-              <h2>Request changes</h2>
-            </div>
-            <span>Same worktree · same Codex thread · one final commit</span>
-          </div>
-          <label htmlFor="review-feedback">
-            Describe what should change in this package
-          </label>
-          <textarea
-            id="review-feedback"
-            value={feedback}
-            maxLength={20_000}
-            placeholder="Add corrections, missing behavior, or acceptance details…"
-            disabled={requestChangesBusy}
-            onChange={(event) => setFeedback(event.target.value)}
-          />
-          <div className="bs-review-feedback__footer">
-            <p>
-              The complete package will be implemented again and independently reviewed before acceptance.
-            </p>
-            <button
-              className="bs-button bs-button--primary"
-              type="submit"
-              disabled={
-                isBusy ||
-                (!feedback.trim() && dispatch.pendingFeedback.length === 0)
-              }
-            >
-              {requestChangesBusy
-                ? "Submitting…"
-                : revisionActive || review?.status === "running"
-                  ? "Queue changes"
-                  : dispatch.pendingFeedback.length > 0 && !feedback.trim()
-                    ? "Apply queued changes"
-                    : "Request changes"}
-            </button>
-          </div>
-        </form>
       ) : null}
 
       {dispatch.revisions.length > 0 ? (

@@ -69,7 +69,7 @@ const secondResponse: ConsultationResponse = {
 
 function dispatch(status: DispatchRecord["status"] = "completed"): DispatchRecord {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     id: "48f60b2f-0535-49aa-805d-171e9863be27",
     providerId: "codex",
     repositoryId,
@@ -89,7 +89,9 @@ function dispatch(status: DispatchRecord["status"] = "completed"): DispatchRecor
     revisionFeedback: [],
     pendingFeedback: [],
     revisions: [],
+    activity: [],
     threadId: "thread-package",
+    threadPresentationRevision: null,
     turnId: null,
     model: "test-model",
     status,
@@ -261,6 +263,7 @@ describe("ConsultationService", () => {
     const store = new AppStore(":memory:");
     store.saveProject(projectRecord);
     const packageDispatch = dispatch();
+    packageDispatch.threadPresentationRevision = packageDispatch.revisionNumber;
     store.recordDispatch(packageDispatch);
     const registry = new ProjectRegistryService(store, {
       inspect: async () => ({
@@ -280,6 +283,7 @@ describe("ConsultationService", () => {
       }),
     });
     let resumedThread = "";
+    let guardedDispatchId = "";
     const service = new ConsultationService(store, {
       providerId: "test-agent",
       start: async () => {
@@ -295,6 +299,9 @@ describe("ConsultationService", () => {
         };
       },
     }, registry, {
+      assertPackagePresentationIdle: (dispatchId) => {
+        guardedDispatchId = dispatchId;
+      },
       collectContextFingerprint: async () => "package-context",
       createId: (() => {
         const ids = [consultationId, firstTurnId];
@@ -310,6 +317,7 @@ describe("ConsultationService", () => {
     await settle();
 
     expect(resumedThread).toBe("thread-package");
+    expect(guardedDispatchId).toBe(packageDispatch.id);
     expect(store.getConsultation(consultationId)).toMatchObject({
       scope: {
         kind: "package",
@@ -319,6 +327,7 @@ describe("ConsultationService", () => {
       status: "completed",
       threadId: "thread-package",
     });
+    expect(store.getDispatch(packageDispatch.id)?.threadPresentationRevision).toBeNull();
     store.close();
   });
 
@@ -373,6 +382,7 @@ describe("ConsultationService", () => {
       question: "First question",
     });
     await followupStarted.promise;
+    expect(service.isPackageTurnActive(packageDispatch.id)).toBeTrue();
     expect(() => service.assertPackageMutationAllowed(packageDispatch.id)).toThrow(
       "active package discussion",
     );
@@ -390,6 +400,7 @@ describe("ConsultationService", () => {
     });
     await first;
     await settle();
+    expect(service.isPackageTurnActive(packageDispatch.id)).toBeFalse();
     expect(store.getPackageConsultation(packageDispatch.id)?.turns).toHaveLength(1);
     store.close();
   });

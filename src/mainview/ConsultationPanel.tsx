@@ -1,4 +1,13 @@
 import {
+  Add01Icon,
+  InboxDownloadIcon,
+  RefreshIcon,
+  SearchCodeIcon,
+  SentIcon,
+  StopCircleIcon,
+  ViewOffIcon,
+} from "@hugeicons/core-free-icons";
+import {
   useLayoutEffect,
   useRef,
   useState,
@@ -10,6 +19,7 @@ import type {
   ConsultationRecord,
   ConsultationTurn,
 } from "../shared/rpc";
+import { AppIcon } from "./AppIcon";
 import { WorkspacePanel } from "./WorkspacePanel";
 
 interface ConsultationPanelProps {
@@ -33,10 +43,12 @@ function proposedTaskContent(task: ConsultationProposedTask): string {
 function TurnResponse({
   busy,
   onAddTask,
+  packageDiscussion,
   turn,
 }: {
   busy: boolean;
   onAddTask: (content: string) => Promise<boolean>;
+  packageDiscussion: boolean;
   turn: ConsultationTurn;
 }) {
   if (turn.status === "starting" || turn.status === "running") {
@@ -54,6 +66,9 @@ function TurnResponse({
   if (!response) {
     return null;
   }
+  const inboxEffect = packageDiscussion
+    ? "Creates a new backlog task and reorganizes the plan. It does not patch this package."
+    : "Creates a new backlog task and reorganizes the plan. It does not change code directly.";
   return (
     <div className="bs-consultation-response">
       <p className="bs-consultation-response__answer">{response.answer}</p>
@@ -99,6 +114,7 @@ function TurnResponse({
       {response.proposedTasks.length > 0 ? (
         <section className="bs-consultation-tasks">
           <span className="bs-section-label">Optional follow-up</span>
+          <p className="bs-consultation-tasks__effect">{inboxEffect}</p>
           {response.proposedTasks.map((task) => (
             <article key={`${task.title}:${task.details}`}>
               <div>
@@ -108,9 +124,12 @@ function TurnResponse({
               <button
                 className="bs-button bs-button--ghost"
                 type="button"
+                aria-label={`Add “${task.title}” to Inbox`}
+                title={inboxEffect}
                 disabled={busy}
                 onClick={() => void onAddTask(proposedTaskContent(task))}
               >
+                <AppIcon icon={InboxDownloadIcon} size={14} />
                 Add to Inbox
               </button>
             </article>
@@ -176,8 +195,19 @@ export function ConsultationPanel({
       <div className="bs-consultation">
         <div className="bs-consultation__toolbar">
           <div>
-            <span className="bs-consultation__mode">Read only</span>
-            {stale ? <span className="bs-consultation__stale">Code changed</span> : null}
+            <span
+              className="bs-consultation__mode"
+              title="Codex can inspect files here but cannot modify them"
+            >
+              <AppIcon icon={ViewOffIcon} size={13} />
+              Code read-only
+            </span>
+            {stale ? (
+              <span className="bs-consultation__stale">
+                <AppIcon icon={RefreshIcon} size={13} />
+                Code changed
+              </span>
+            ) : null}
           </div>
           {!packageTitle ? (
             <button
@@ -186,10 +216,17 @@ export function ConsultationPanel({
               disabled={busy || active}
               onClick={onNew}
             >
+              <AppIcon icon={Add01Icon} size={14} />
               New
             </button>
           ) : null}
         </div>
+
+        <p className="bs-consultation__guidance" id="consultation-guidance">
+          {packageTitle
+            ? "This continues the package’s existing Codex conversation without editing files. Return to Review and use Request changes to implement an approved change."
+            : "Codex can inspect the current repository without editing files. Add a proposed follow-up to Inbox only when you want it included in the next plan revision."}
+        </p>
 
         {conversations.length > 1 || (!consultation && conversations.length > 0) ? (
           <label className="bs-consultation__selector">
@@ -217,16 +254,25 @@ export function ConsultationPanel({
                 </div>
                 <div className="bs-consultation-turn__answer">
                   <span>Codex</span>
-                  <TurnResponse busy={busy} onAddTask={onAddTask} turn={turn} />
+                  <TurnResponse
+                    busy={busy}
+                    onAddTask={onAddTask}
+                    packageDiscussion={Boolean(packageTitle)}
+                    turn={turn}
+                  />
                 </div>
               </article>
             ))
           ) : (
             <div className="bs-empty bs-empty--consultation">
-              <strong>{packageTitle ? "Discuss this implementation" : "Explore before changing code"}</strong>
+              <strong>
+                {packageTitle
+                  ? "Discuss this implementation before revising it"
+                  : "Explore before changing code"}
+              </strong>
               <p>
-                Ask about feasibility, architecture, tradeoffs, risks, or possible next steps.
-                Codex can inspect the repository but cannot modify it in this mode.
+                Ask about feasibility, architecture, tradeoffs, risks, or possible next steps
+                before deciding what work to approve.
               </p>
             </div>
           )}
@@ -244,8 +290,11 @@ export function ConsultationPanel({
             value={question}
             rows={1}
             maxLength={20_000}
-            placeholder={consultation ? "Ask a follow-up…" : "Ask about this codebase…"}
+            placeholder={consultation
+              ? "Ask a read-only follow-up…"
+              : "Ask a read-only question about this codebase…"}
             aria-label={consultation ? "Follow-up question" : "Repository question"}
+            aria-describedby="consultation-guidance"
             disabled={busy || active}
             onChange={(event) => setQuestion(event.target.value)}
             onKeyDown={handleKeyDown}
@@ -258,6 +307,7 @@ export function ConsultationPanel({
                 disabled={busy}
                 onClick={() => void onCancel(consultation)}
               >
+                <AppIcon icon={StopCircleIcon} size={14} />
                 Stop
               </button>
             ) : <span>⌘ / Ctrl + Enter</span>}
@@ -266,6 +316,10 @@ export function ConsultationPanel({
               type="submit"
               disabled={busy || active || question.trim().length === 0}
             >
+              <AppIcon
+                icon={consultation ? SentIcon : SearchCodeIcon}
+                size={15}
+              />
               {active ? "Thinking…" : consultation ? "Ask follow-up" : "Explore"}
             </button>
           </div>

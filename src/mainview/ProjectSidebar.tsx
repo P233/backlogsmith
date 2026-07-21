@@ -1,12 +1,25 @@
+import {
+  FolderOpenIcon,
+  RefreshIcon,
+} from "@hugeicons/core-free-icons";
 import { memo, useMemo } from "react";
 import type { DiscoveredProject, ProjectRecord } from "../shared/rpc";
+import { AppIcon } from "./AppIcon";
 
 const projectNameCollator = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: "base",
 });
 
+export type ProjectSidebarStatusTone = "active" | "error" | "ready" | "warning";
+
+export interface ProjectSidebarStatus {
+  label: string;
+  tone: ProjectSidebarStatusTone;
+}
+
 interface ProjectSidebarProps {
+  currentProjectStatus: ProjectSidebarStatus | null;
   discoveredProjects: DiscoveredProject[] | undefined;
   discovering: boolean;
   discoveryError: string | null;
@@ -21,6 +34,7 @@ interface ProjectSidebarProps {
 }
 
 export const ProjectSidebar = memo(function ProjectSidebar({
+  currentProjectStatus,
   discoveredProjects,
   discovering,
   discoveryError,
@@ -79,7 +93,11 @@ export const ProjectSidebar = memo(function ProjectSidebar({
                   disabled={interactionLocked}
                   onClick={() => void onOpenProject(entry.project.path)}
                 >
-                  <span className="bs-project-item__state" aria-hidden="true" />
+                  <span
+                    className="bs-project-item__state"
+                    data-status="suggested"
+                    aria-hidden="true"
+                  />
                   <span className="bs-project-item__copy">
                     <strong>{entry.project.name}</strong>
                     <small>From Codex history</small>
@@ -96,10 +114,17 @@ export const ProjectSidebar = memo(function ProjectSidebar({
                 (worktree) => worktree.isMain && worktree.state === "available",
               ) ??
               project.worktrees.find((worktree) => worktree.state === "available");
+            const isSelected = project.repository.id === selectedRepositoryId;
+            const availabilityStatus = preferred?.dirty || preferred?.state !== "available"
+              ? "warning"
+              : "ready";
+            const indicatorStatus = isSelected
+              ? currentProjectStatus?.tone ?? availabilityStatus
+              : availabilityStatus;
             return (
               <button
                 className="bs-project-item"
-                data-active={project.repository.id === selectedRepositoryId}
+                data-active={isSelected}
                 type="button"
                 key={entry.key}
                 title={preferred?.root ?? project.repository.commonDirectory}
@@ -108,14 +133,15 @@ export const ProjectSidebar = memo(function ProjectSidebar({
               >
                 <span
                   className="bs-project-item__state"
-                  data-dirty={preferred?.dirty ?? false}
-                  data-state={preferred?.state ?? "missing"}
+                  data-status={indicatorStatus}
                   aria-hidden="true"
                 />
                 <span className="bs-project-item__copy">
                   <strong>{project.repository.name}</strong>
                   <small>
-                    {project.worktrees.length === 1
+                    {isSelected && currentProjectStatus
+                      ? currentProjectStatus.label
+                      : project.worktrees.length === 1
                       ? preferred?.branch ?? "Unavailable"
                       : `${project.worktrees.length} worktrees`}
                   </small>
@@ -131,33 +157,44 @@ export const ProjectSidebar = memo(function ProjectSidebar({
           <p className="bs-sidebar__error" role="status">Codex history unavailable</p>
         ) : null}
       </nav>
-      <footer className="bs-sidebar__actions">
-        <button
-          className="bs-icon-button"
-          type="button"
-          aria-label="Refresh projects from Codex"
-          title="Refresh projects from Codex"
-          disabled={interactionLocked || discovering}
-          onClick={() => void onRefreshProjects()}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M20 7v5h-5M4 17v-5h5" />
-            <path d="M18.4 9A7 7 0 0 0 6.2 6.2L4 9m16 6-2.2 2.8A7 7 0 0 1 5.6 15" />
-          </svg>
-        </button>
-        <button
-          className="bs-icon-button"
-          type="button"
-          aria-label="Open project folder"
-          title="Open project folder"
-          disabled={interactionLocked}
-          onClick={() => void onChooseProjectDirectory()}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M3 6.5h6l2 2h10v9.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-            <path d="M3 9h18" />
-          </svg>
-        </button>
+      <footer className="bs-sidebar__footer">
+        <div className="bs-sidebar__status-note">
+          <span
+            className="bs-sidebar__status-indicator"
+            data-status={currentProjectStatus?.tone ?? "suggested"}
+            aria-hidden="true"
+          />
+          <span className="bs-sidebar__status-copy">
+            <strong>{currentProjectStatus?.label ?? "No project selected"}</strong>
+            <small>
+              {currentProjectStatus
+                ? "Indicator reflects planning, implementation, and review state."
+                : "Choose a project to see its workflow state."}
+            </small>
+          </span>
+        </div>
+        <div className="bs-sidebar__actions" role="group" aria-label="Project actions">
+          <button
+            className="bs-icon-button"
+            type="button"
+            aria-label="Refresh projects from Codex"
+            title="Refresh projects from Codex"
+            disabled={interactionLocked || discovering}
+            onClick={() => void onRefreshProjects()}
+          >
+            <AppIcon icon={RefreshIcon} />
+          </button>
+          <button
+            className="bs-icon-button"
+            type="button"
+            aria-label="Open project folder"
+            title="Open project folder"
+            disabled={interactionLocked}
+            onClick={() => void onChooseProjectDirectory()}
+          >
+            <AppIcon icon={FolderOpenIcon} />
+          </button>
+        </div>
       </footer>
     </aside>
   );

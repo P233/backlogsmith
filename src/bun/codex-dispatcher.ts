@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { basename, isAbsolute, normalize, relative } from "node:path";
 import type {
   DispatchFeedback,
   DispatchRecord,
@@ -8,11 +9,13 @@ import type {
 } from "../shared/rpc";
 import {
   CodexAppServerClient,
+  type CodexTurnActivityEvent,
   CodexTurnStartUncertainError,
   resolveCodexCli,
 } from "./codex";
 import type {
   DispatchExecution,
+  DispatchActivityUpdate,
   DispatchCompletion,
   DispatchExecutor,
   DispatchExecutorInput,
@@ -55,6 +58,226 @@ function parseCompletion(value: string): DispatchCompletion {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function activityTime(atMs: number): string {
+  const date = new Date(atMs);
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+}
+
+function activityPhase(
+  status: DispatchActivityUpdate["status"],
+  running: string,
+  completed: string,
+  failed: string,
+): string {
+  return status === "running" ? running : status === "failed" ? failed : completed;
+}
+
+function commandActivityTitle(
+  command: unknown,
+  status: DispatchActivityUpdate["status"],
+): string {
+  if (typeof command !== "string") {
+    return activityPhase(status, "Running command", "Command completed", "Command failed");
+  }
+  if (/\b(test|vitest|jest|pytest|swift\s+test|cargo\s+test|go\s+test)\b/i.test(command)) {
+    return activityPhase(status, "Running tests", "Tests completed", "Tests failed");
+  }
+  if (/\b(lint|eslint|stylelint|swiftlint|swiftformat)\b/i.test(command)) {
+    return activityPhase(
+      status,
+      "Checking code quality",
+      "Code quality check completed",
+      "Code quality check failed",
+    );
+  }
+  if (/\b(typecheck|tsc)\b/i.test(command)) {
+    return activityPhase(status, "Checking types", "Type check completed", "Type check failed");
+  }
+  if (/\b(build|compile|xcodebuild)\b/i.test(command)) {
+    return activityPhase(status, "Building project", "Build completed", "Build failed");
+  }
+  if (/\bgit\s+(status|diff|log|show)\b/i.test(command)) {
+    return activityPhase(status, "Inspecting Git state", "Git state inspected", "Git check failed");
+  }
+  if (/\b(rg|grep|find|ls)\b/i.test(command)) {
+    return activityPhase(
+      status,
+      "Searching repository",
+      "Repository search completed",
+      "Repository search failed",
+    );
+  }
+  return activityPhase(status, "Running command", "Command completed", "Command failed");
+}
+
+function commandActivityDetail(item: Record<string, unknown>): string | null {
+  const duration = typeof item.durationMs === "number"
+    ? `${(item.durationMs / 1_000).toFixed(item.durationMs < 10_000 ? 1 : 0)}s`
+    : null;
+  if (typeof item.exitCode === "number" && item.exitCode !== 0) {
+    return [`Exited with code ${item.exitCode}`, duration].filter(Boolean).join(" · ");
+  }
+  return duration ? `Completed · ${duration}` : "Completed";
+}
+
+function displayActivityPath(value: unknown, cwd: string): string | null {
+  if (typeof value !== "string" || !value.trim()) {
+    return null;
+  }
+  const path = value.trim();
+  if (!isAbsolute(path)) {
+    const local = normalize(path);
+    return local !== ".." && !local.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`)
+      ? local.slice(0, 240)
+      : basename(local).slice(0, 240);
+  }
+  const local = relative(cwd, path);
+  return local && !local.startsWith("..") && !isAbsolute(local)
+    ? local.slice(0, 240)
+    : basename(path).slice(0, 240);
+}
+
+function itemActivity(
+  event: Extract<CodexTurnActivityEvent, { type: "item-completed" | "item-started" }>,
+  cwd: string,
+): DispatchActivityUpdate | null {
+  const { item } = event;
+  if (typeof item.id !== "string" || typeof item.type !== "string") {
+    return null;
+  }
+  const failed = item.status === "failed" || item.status === "declined" ||
+    (item.type === "commandExecution" &&
+      typeof item.exitCode === "number" && item.exitCode !== 0);
+  const status = event.type === "item-started"
+    ? "running"
+    : failed
+      ? "failed"
+      : "completed";
+  const base = {
+    at: activityTime(event.atMs),
+    id: `${event.turnId}:${item.id}`,
+    status,
+  } as const;
+  if (item.type === "reasoning") {
+    return {
+      ...base,
+      kind: "analysis",
+      title: activityPhase(
+        status,
+        "Analyzing repository",
+        "Repository analysis completed",
+        "Repository analysis failed",
+      ),
+      detail: null,
+    };
+  }
+  if (item.type === "commandExecution") {
+    return {
+      ...base,
+      kind: "command",
+      title: commandActivityTitle(item.command, status),
+      detail: event.type === "item-completed" ? commandActivityDetail(item) : null,
+    };
+  }
+  if (item.type === "fileChange") {
+    const paths = Array.isArray(item.changes)
+      ? item.changes.flatMap((change) => {
+          if (!isRecord(change)) {
+            return [];
+          }
+          const path = displayActivityPath(change.path, cwd);
+          return path ? [path] : [];
+        })
+      : [];
+    return {
+      ...base,
+      kind: "file-change",
+      title: activityPhase(
+        status,
+        "Applying file changes",
+        "Updated files",
+        "File changes failed",
+      ),
+      detail: paths.length > 0
+        ? `${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ` +${paths.length - 3}` : ""}`
+        : null,
+    };
+  }
+  if (
+    item.type === "mcpToolCall" ||
+    item.type === "dynamicToolCall" ||
+    item.type === "collabAgentToolCall" ||
+    item.type === "subAgentActivity" ||
+    item.type === "webSearch" ||
+    item.type === "imageView"
+  ) {
+    const toolName = typeof item.tool === "string"
+      ? item.tool
+      : typeof item.name === "string"
+        ? item.name
+        : null;
+    return {
+      ...base,
+      kind: "tool",
+      title: item.type === "webSearch"
+        ? activityPhase(status, "Searching the web", "Web search completed", "Web search failed")
+        : item.type === "imageView"
+          ? activityPhase(status, "Inspecting image", "Image inspection completed", "Image inspection failed")
+          : item.type === "collabAgentToolCall" || item.type === "subAgentActivity"
+            ? activityPhase(
+                status,
+                "Coordinating sub-agent",
+                "Sub-agent work completed",
+                "Sub-agent work failed",
+              )
+            : toolName
+              ? activityPhase(
+                  status,
+                  `Using ${toolName.slice(0, 100)}`,
+                  `${toolName.slice(0, 100)} completed`,
+                  `${toolName.slice(0, 100)} failed`,
+                )
+              : activityPhase(
+                  status,
+                  "Using repository tool",
+                  "Repository tool completed",
+                  "Repository tool failed",
+                ),
+      detail: null,
+    };
+  }
+  return null;
+}
+
+function toDispatchActivity(
+  event: CodexTurnActivityEvent,
+  cwd: string,
+): DispatchActivityUpdate | null {
+  if (event.type !== "plan-updated") {
+    return itemActivity(event, cwd);
+  }
+  const steps = event.plan.filter(isRecord);
+  const activeStep = steps.find((step) => step.status === "inProgress");
+  const completed = steps.filter((step) => step.status === "completed").length;
+  const allCompleted = steps.length > 0 && completed === steps.length;
+  return {
+    at: activityTime(event.atMs),
+    id: `${event.turnId}:plan`,
+    kind: "plan",
+    status: allCompleted ? "completed" : "running",
+    title: activeStep && typeof activeStep.step === "string"
+      ? activeStep.step.trim().slice(0, 240) || "Updating execution plan"
+      : allCompleted
+        ? "Execution plan completed"
+        : "Updating execution plan",
+    detail: steps.length > 0 ? `${completed} of ${steps.length} steps complete` : null,
+  };
+}
+
 function buildPrompt(
   project: WorktreeContext,
   plan: PlanRecord,
@@ -95,6 +318,9 @@ Rules:
 - Follow repository instructions and run proportionate tests or checks for every changed behavior.
 - Leave the validated package changes uncommitted. BacklogSmith owns the single package commit.
 - Do not commit, push, merge, modify another worktree, or perform destructive operations.
+- Do not emit progress messages, partial results, or an outcome object while tool work remains.
+- The first outcome object you emit must be the final response after implementation and validation are finished; do not call tools after it.
+- If a build or package tool cannot create its own sandbox inside the Codex sandbox, retry the failing constituent check with the tool's documented option that disables only the nested tool sandbox (for example, swift test --disable-sandbox); treat an aggregate check as satisfied only when every constituent passes, record the substitution, and never weaken the Codex sandbox.
 - Report outcome "succeeded" only when every task is complete and proportionate validation passed.
 - Report outcome "blocked" when external input or environment state is required, and "failed" when the implementation or validation failed.
 - Return the requested structured summary, validation results, and remaining risks accurately.
@@ -132,6 +358,9 @@ Rules:
 - Revalidate the complete package, including prior behavior affected by this revision.
 - Leave all validated changes uncommitted. BacklogSmith still owns one final package commit.
 - Do not commit, push, merge, modify another worktree, or implement work from other packages.
+- Do not emit progress messages, partial results, or an outcome object while tool work remains.
+- The first outcome object you emit must be the final response after implementation and validation are finished; do not call tools after it.
+- If a build or package tool cannot create its own sandbox inside the Codex sandbox, retry the failing constituent check with the tool's documented option that disables only the nested tool sandbox (for example, swift test --disable-sandbox); treat an aggregate check as satisfied only when every constituent passes, record the substitution, and never weaken the Codex sandbox.
 - Report outcome "succeeded" only when the complete revised package is ready for a new independent review.
 - Return the requested structured summary, validation results, and remaining risks accurately.
 
@@ -139,10 +368,45 @@ Package revision:
 ${JSON.stringify(payload)}`;
 }
 
+function reportList(items: string[], emptyLabel: string): string {
+  return items.length > 0
+    ? items.map((item) => `- ${item}`).join("\n")
+    : `- ${emptyLabel}`;
+}
+
+function buildReadableReport(dispatch: DispatchRecord): string {
+  const outcome = dispatch.agentOutcome === "succeeded"
+    ? "Completed"
+    : dispatch.agentOutcome === "blocked"
+      ? "Blocked"
+      : dispatch.agentOutcome === "failed"
+        ? "Failed"
+        : dispatch.status[0]!.toUpperCase() + dispatch.status.slice(1);
+  const summary = dispatch.finalResponse ?? dispatch.error ??
+    "The package turn ended without a summary.";
+  const title = dispatch.packageTitle.replaceAll(/\s+/g, " ").trim();
+  return `# ${title}
+
+**Revision ${dispatch.revisionNumber} · ${outcome}**
+
+## Summary
+
+${summary}
+
+## Validation
+
+${reportList(dispatch.validation, "No validation results were reported.")}
+
+## Remaining risks
+
+${reportList(dispatch.risks, "No remaining risks were reported.")}`;
+}
+
 type WorkspaceTurnClient = Pick<
   CodexAppServerClient,
   | "startWorkspaceTurn"
   | "startWorkspaceFollowupTurn"
+  | "appendReadableReportTurn"
   | "interruptWorkspaceTurn"
 > & Partial<Pick<CodexAppServerClient, "prepareWorkspaceTurn">>;
 
@@ -182,6 +446,12 @@ export class CodexDispatcher implements DispatchExecutor {
         input.project.root,
         buildPrompt(input.project, input.plan, input.workPackage),
         DISPATCH_OUTPUT_SCHEMA,
+        (event) => {
+          const activity = toDispatchActivity(event, input.project.root);
+          if (activity) {
+            input.onActivity(activity);
+          }
+        },
       );
     } catch (error) {
       if (error instanceof CodexTurnStartUncertainError) {
@@ -218,6 +488,12 @@ export class CodexDispatcher implements DispatchExecutor {
         input.dispatch.worktreePath,
         buildRevisionPrompt(input.dispatch, input.feedback),
         DISPATCH_OUTPUT_SCHEMA,
+        (event) => {
+          const activity = toDispatchActivity(event, input.dispatch.worktreePath);
+          if (activity) {
+            input.onActivity(activity);
+          }
+        },
       );
     } catch (error) {
       if (error instanceof CodexTurnStartUncertainError) {
@@ -233,6 +509,25 @@ export class CodexDispatcher implements DispatchExecutor {
       ...execution,
       completion: execution.completion.then(parseCompletion),
     };
+  }
+
+  async prepareThreadForViewing(dispatch: DispatchRecord): Promise<void> {
+    if (this.shuttingDown) {
+      throw new Error("The Codex dispatcher is shutting down");
+    }
+    if (!dispatch.threadId) {
+      throw new Error("The package does not have a Codex thread to present");
+    }
+    const codex = await this.resolveCodex();
+    if (this.shuttingDown) {
+      throw new Error("The Codex dispatcher is shutting down");
+    }
+    await this.client.appendReadableReportTurn(
+      codex.command,
+      dispatch.threadId,
+      dispatch.worktreePath,
+      buildReadableReport(dispatch),
+    );
   }
 
   async cancel(threadId: string, turnId: string): Promise<void> {

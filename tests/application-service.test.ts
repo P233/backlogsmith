@@ -21,7 +21,7 @@ const foreignWorktreeId = "7953b805-cc27-4296-8071-a04eb7729de1";
 
 function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     id: dispatchId,
     providerId: "test-agent",
     repositoryId,
@@ -42,6 +42,7 @@ function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord
     pendingFeedback: [],
     revisions: [],
     threadId: "thread-selected",
+    threadPresentationRevision: null,
     turnId: "turn-selected",
     model: "test-model",
     status: "failed",
@@ -60,6 +61,7 @@ function storedDispatch(overrides: Partial<DispatchRecord> = {}): DispatchRecord
     createdAt: "2026-07-15T13:30:00.000Z",
     updatedAt: "2026-07-15T13:30:00.000Z",
     ...overrides,
+    activity: overrides.activity ?? [],
   };
 }
 
@@ -198,6 +200,7 @@ describe("ApplicationService", () => {
       discard: async () => undefined,
       cleanupPersisted: async () => undefined,
       evaluate: async () => ({ status: "blocked", detail: "not used" }),
+      hasReviewableChanges: async () => false,
       finalize: async () => ({ status: "blocked", detail: "not used" }),
       reviewFingerprint: async () => "not-used",
       merge: async () => {
@@ -261,6 +264,43 @@ describe("ApplicationService", () => {
     ]);
     await planned;
 
+    const initialPlan = application.getSnapshot().workspace?.currentPlan;
+    const initialPackage = initialPlan?.packages[0];
+    const initialItem = initialPackage?.tasks[0];
+    expect(initialPlan).toBeDefined();
+    expect(initialPackage).toBeDefined();
+    expect(initialItem).toBeDefined();
+    const manuallyUpdated = await application.updatePlanItem({
+      planId: initialPlan!.id,
+      packageLogicalId: initialPackage!.logicalId,
+      planItemId: initialItem!.id,
+      prompt: "Implement the shared requirement without changing public APIs.",
+      acceptanceCriteria: [
+        "The requirement is complete",
+        "Public APIs remain compatible",
+      ],
+    });
+    expect(manuallyUpdated.workspace?.currentPlan).toMatchObject({
+      parentPlanId: initialPlan!.id,
+      generationMode: "manual",
+      packages: [{
+        tasks: [{
+          prompt: "Implement the shared requirement without changing public APIs.",
+          acceptanceCriteria: [
+            "The requirement is complete",
+            "Public APIs remain compatible",
+          ],
+        }],
+      }],
+    });
+    await expect(application.updatePlanItem({
+      planId: manuallyUpdated.workspace!.currentPlan!.id,
+      packageLogicalId: initialPackage!.logicalId,
+      planItemId: initialItem!.id,
+      prompt: "Valid prompt",
+      acceptanceCriteria: [],
+    })).rejects.toThrow();
+
     const switched = await application.selectWorktree({ worktreeId: linkedWorktreeId });
     expect(switched).toMatchObject({
       selectedWorktreeId: linkedWorktreeId,
@@ -282,6 +322,18 @@ describe("ApplicationService", () => {
     expect(guardedDispatchId).toBe(dispatchId);
     await expect(application.getCodexThreadId({ dispatchId })).resolves.toBe(
       "thread-selected",
+    );
+    await expect(application.prepareCodexThread({ dispatchId })).resolves.toBe(
+      "thread-selected",
+    );
+    consultations.isPackageTurnActive = () => true;
+    await expect(application.prepareCodexThread({ dispatchId })).rejects.toThrow(
+      "Wait for the active package discussion to finish before opening it in Codex",
+    );
+    consultations.isPackageTurnActive = () => false;
+    consultations.assertPackageMutationAllowed = () => undefined;
+    await expect(application.getDispatchWorktreePath({ dispatchId })).resolves.toBe(
+      "/repo-feature",
     );
 
     store.saveProject({
@@ -335,8 +387,16 @@ describe("ApplicationService", () => {
           dispatchId: candidateDispatchId,
           content: "Cross-repository mutation",
         }),
+        () => application.setDispatchCriterionVerification({
+          dispatchId: candidateDispatchId,
+          criterionId: "0:0",
+          verdict: "passed",
+          evidence: "Verified manually",
+        }),
         () => application.mergeDispatch({ dispatchId: candidateDispatchId }),
         () => application.getCodexThreadId({ dispatchId: candidateDispatchId }),
+        () => application.prepareCodexThread({ dispatchId: candidateDispatchId }),
+        () => application.getDispatchWorktreePath({ dispatchId: candidateDispatchId }),
       ];
       for (const mutate of foreignDispatchMutations) {
         await expect(mutate()).rejects.toThrow(

@@ -1,6 +1,14 @@
+import {
+  CheckListIcon,
+  RefreshIcon,
+  SearchCodeIcon,
+  StopCircleIcon,
+  Task01Icon,
+} from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ApplicationSnapshot,
+  ConfirmationRequest,
   ConsultationRecord,
   DispatchRecord,
   TaskItem,
@@ -9,13 +17,18 @@ import type {
   WorkPackage,
 } from "../shared/rpc";
 import { desktopApi } from "./desktop";
+import { AppIcon } from "./AppIcon";
 import { ConsultationPanel } from "./ConsultationPanel";
 import { DispatchReviewView } from "./DispatchReviewView";
 import { HistorySidebar } from "./HistorySidebar";
+import { PackagePatchComposer } from "./PackagePatchComposer";
 import { PackageInspector } from "./PackageInspector";
 import { buildPackageViewModels } from "./package-view-model";
 import { PlanView } from "./PlanView";
-import { ProjectSidebar } from "./ProjectSidebar";
+import {
+  ProjectSidebar,
+  type ProjectSidebarStatus,
+} from "./ProjectSidebar";
 import { TaskComposer } from "./TaskComposer";
 
 const statusLabels = {
@@ -183,11 +196,13 @@ function App() {
   );
   const workspace = application?.workspace ?? null;
   const selectedRepositoryId = workspace?.project.repositoryId ?? null;
-  const planning = application?.planning ?? { status: "idle" as const, requestedAt: null, error: null };
-  const inboxTasks = useMemo(
-    () => workspace?.tasks.filter((task) => task.status === "inbox") ?? [],
-    [workspace?.tasks],
-  );
+  const planning = application?.planning ?? {
+    status: "idle" as const,
+    requestedAt: null,
+    error: null,
+    lastResult: null,
+  };
+  const planningActive = planning.status === "scheduled" || planning.status === "running";
   const currentPlan = workspace?.currentPlan ?? null;
   const activeDispatches = application?.activeDispatches ?? [];
   const visibleDispatches = useMemo(() => {
@@ -215,7 +230,43 @@ function App() {
     () => visibleDispatches.find((dispatch) => dispatch.id === selectedReviewDispatchId) ?? null,
     [selectedReviewDispatchId, visibleDispatches],
   );
+  const selectedProjectStatus = useMemo<ProjectSidebarStatus | null>(() => {
+    if (!workspace) {
+      return null;
+    }
+    if (planning.status === "failed") {
+      return { label: "Planning failed", tone: "error" };
+    }
+    if (planningActive) {
+      return { label: "Planning", tone: "active" };
+    }
+    const activePackage = packageRows.find(
+      ({ displayState }) => displayState.tone === "running",
+    );
+    if (activePackage) {
+      return {
+        label: activePackage.displayState.label === "Reviewing"
+          ? "Reviewing"
+          : "Implementing",
+        tone: "active",
+      };
+    }
+    if (packageRows.some(({ displayState }) => displayState.tone === "fail")) {
+      return { label: "Package needs attention", tone: "error" };
+    }
+    if (workspace.project.dirty) {
+      return { label: "Worktree has changes", tone: "warning" };
+    }
+    if (packageRows.some(({ dispatch }) => dispatch?.mergeStatus === "ready")) {
+      return { label: "Ready to merge", tone: "ready" };
+    }
+    return currentPlan
+      ? { label: "Plan ready", tone: "ready" }
+      : { label: "Ready for tasks", tone: "ready" };
+  }, [currentPlan, packageRows, planning.status, planningActive, workspace]);
   const historyOpen = workspacePanel?.kind === "history";
+  const projectConsultationOpen = workspacePanel?.kind === "consultation" &&
+    workspacePanel.dispatchId === null;
   const activeReviewCount = application?.activeReviewCount ?? 0;
   const activeConsultationCount = application?.activeConsultationCount ?? 0;
   const projectConsultations = useMemo(
@@ -266,6 +317,18 @@ function App() {
   const busyPackageId = busyAction?.startsWith("dispatch:")
     ? busyAction.slice("dispatch:".length)
     : null;
+  const busyPlanItemId = busyAction?.startsWith("plan-item:")
+    ? busyAction.slice("plan-item:".length)
+    : null;
+  const busyOpenDispatchId = busyAction?.startsWith("open-codex:")
+    ? busyAction.slice("open-codex:".length)
+    : null;
+  const showIntegrationStatus = busyAction === "validation" ||
+    validation?.overall === "running" ||
+    validation?.overall === "warn" ||
+    validation?.overall === "fail";
+  const taskComposerVisible = selectedReviewDispatchId === null &&
+    (workspacePanel === null || historyOpen || projectConsultationOpen);
 
   useEffect(() => {
     if (selectedReviewDispatchId && !selectedReviewDispatch) {
@@ -326,7 +389,10 @@ function App() {
 
   async function deleteTask(task: TaskItem) {
     const preview = task.content.replace(/\s+/g, " ").slice(0, 100);
-    if (!window.confirm(`Delete “${preview}”? This cannot be undone.`)) {
+    if (!(await requestConfirmation({
+      action: "delete-task",
+      subject: preview,
+    }))) {
       return;
     }
     setError(null);
@@ -349,13 +415,45 @@ function App() {
     }
   }, []);
 
+  const updatePlanItem = useCallback(async (input: {
+    acceptanceCriteria: string[];
+    packageLogicalId: string;
+    planId: string;
+    planItemId: string;
+    prompt: string;
+  }): Promise<boolean> => {
+    setError(null);
+    setBusyAction(`plan-item:${input.planItemId}`);
+    try {
+      setApplication(await desktopApi.updatePlanItem(input));
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      return false;
+    } finally {
+      setBusyAction(null);
+    }
+  }, []);
+
+  const requestConfirmation = useCallback(async (request: ConfirmationRequest) => {
+    setError(null);
+    try {
+      return (await desktopApi.confirmAction(request)).confirmed;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      return false;
+    }
+  }, []);
+
   const dispatchPackage = useCallback(async (workPackage: WorkPackage) => {
     if (!currentPlan) {
       return;
     }
-    const approved = window.confirm(
-      `Dispatch “${workPackage.title}” to Codex?\n\nBacklogSmith will create a new managed worktree from ${currentPlan.repositoryHead.slice(0, 8)}. Codex may edit and validate only that worktree; BacklogSmith will then create exactly one local commit. Nothing will be pushed or merged automatically.`,
-    );
+    const approved = await requestConfirmation({
+      action: "dispatch-package",
+      subject: workPackage.title,
+      repositoryHead: currentPlan.repositoryHead,
+    });
     if (!approved) {
       return;
     }
@@ -368,10 +466,13 @@ function App() {
     } finally {
       setBusyAction(null);
     }
-  }, [currentPlan]);
+  }, [currentPlan, requestConfirmation]);
 
   async function cancelDispatch(dispatch: DispatchRecord) {
-    if (!window.confirm("Cancel this running Codex task? Partial changes may remain.")) {
+    if (!(await requestConfirmation({
+      action: "cancel-dispatch",
+      subject: dispatch.packageTitle,
+    }))) {
       return;
     }
     setError(null);
@@ -386,9 +487,10 @@ function App() {
   }
 
   const mergeDispatch = useCallback(async (dispatch: DispatchRecord) => {
-    if (!window.confirm(
-      `Merge “${dispatch.packageTitle}” into its base worktree?\n\nBacklogSmith will create a local merge commit. Nothing will be pushed.`,
-    )) {
+    if (!(await requestConfirmation({
+      action: "merge-dispatch",
+      subject: dispatch.packageTitle,
+    }))) {
       return;
     }
     setError(null);
@@ -400,14 +502,29 @@ function App() {
     } finally {
       setBusyAction(null);
     }
-  }, []);
+  }, [requestConfirmation]);
 
   const openCodexTask = useCallback(async (dispatch: DispatchRecord) => {
     setError(null);
+    setBusyAction(`open-codex:${dispatch.id}`);
     try {
       const result = await desktopApi.openCodexTask(dispatch.id);
       if (!result.opened) {
-        throw new Error("Codex could not open this task");
+        throw new Error("Codex could not open this thread");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyAction(null);
+    }
+  }, []);
+
+  const openDispatchWorktree = useCallback(async (dispatch: DispatchRecord) => {
+    setError(null);
+    try {
+      const result = await desktopApi.openDispatchWorktree(dispatch.id);
+      if (!result.opened) {
+        throw new Error("The package worktree could not be opened");
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -556,11 +673,11 @@ function App() {
 
   const acceptDispatchReview = useCallback(async (dispatch: DispatchRecord) => {
     const hasGaps = dispatch.review?.recommendation !== "approve";
-    const approved = window.confirm(
-      hasGaps
-        ? `Accept the review for “${dispatch.packageTitle}” despite unresolved gaps?\n\nBacklogSmith will create the package commit, but nothing will be pushed or merged automatically.`
-        : `Accept the review for “${dispatch.packageTitle}”?\n\nBacklogSmith will create the single package commit. Nothing will be pushed or merged automatically.`,
-    );
+    const approved = await requestConfirmation({
+      action: "accept-review",
+      subject: dispatch.packageTitle,
+      unresolvedGaps: hasGaps,
+    });
     if (!approved) {
       return;
     }
@@ -573,7 +690,7 @@ function App() {
     } finally {
       setBusyAction(null);
     }
-  }, []);
+  }, [requestConfirmation]);
 
   const requestDispatchChanges = useCallback(async (
     dispatch: DispatchRecord,
@@ -592,17 +709,29 @@ function App() {
     }
   }, []);
 
-  async function copyCodexTaskId(dispatch: DispatchRecord) {
-    if (!dispatch.threadId) {
-      return;
-    }
+  const setDispatchCriterionVerification = useCallback(async (
+    dispatch: DispatchRecord,
+    criterionId: string,
+    verdict: "passed" | "failed" | null,
+    evidence: string,
+  ): Promise<boolean> => {
     setError(null);
+    setBusyAction(`verify-criterion:${dispatch.id}:${criterionId}`);
     try {
-      await navigator.clipboard.writeText(dispatch.threadId);
+      setApplication(await desktopApi.setDispatchCriterionVerification(
+        dispatch.id,
+        criterionId,
+        verdict,
+        evidence,
+      ));
+      return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+      return false;
+    } finally {
+      setBusyAction(null);
     }
-  }
+  }, []);
 
   async function runValidation() {
     setError(null);
@@ -631,6 +760,7 @@ function App() {
   return (
     <div className="bs-app">
       <ProjectSidebar
+        currentProjectStatus={selectedProjectStatus}
         discoveredProjects={application?.discoveredProjects}
         discovering={discovering}
         discoveryError={discoveryError}
@@ -660,46 +790,27 @@ function App() {
               <span title={workspace?.project.root}>
                 {workspace?.project.root ?? "Choose a project from the sidebar"}
               </span>
-              {workspace && workspace.worktrees.length > 1 ? (
-                <select
-                  className="electrobun-webkit-app-region-no-drag"
-                  aria-label="Current worktree"
-                  value={workspace.project.worktreeId}
-                  disabled={isBusy}
-                  onChange={(event) => void selectWorktree(event.target.value)}
+              {selectedReviewDispatch ? (
+                <span
+                  className="bs-topbar__worktree"
+                  title={`${selectedReviewDispatch.worktreePath}\n${selectedReviewDispatch.branch}`}
                 >
-                  {workspace.worktrees.map((worktree) => (
-                    <option
-                      key={worktree.id}
-                      value={worktree.id}
-                      disabled={worktree.state !== "available"}
-                    >
-                      {worktree.branch} · {worktree.state}
-                    </option>
-                  ))}
-                </select>
+                  Worktree · {selectedReviewDispatch.packageTitle}
+                </span>
               ) : null}
             </div>
           </div>
           <div className="bs-topbar__status electrobun-webkit-app-region-no-drag">
-            {workspace ? (
-              <span data-status={workspace.project.dirty ? "warn" : "pass"}>
-                {workspace.project.dirty ? "Dirty" : "Clean"}
+            {workspace?.project.dirty ? (
+              <span
+                data-status="warn"
+                title="Commit or stash base worktree changes before dispatch"
+              >
+                Base worktree dirty
               </span>
             ) : null}
-            {planning.status !== "idle" ? (
-              <span data-status={planning.status === "failed" ? "fail" : "running"}>
-                {planning.status === "failed" ? "Plan failed" : "Planning"}
-              </span>
-            ) : null}
-            {activeDispatches.length > 0 ? (
-              <span data-status="running">{activeDispatches.length} active</span>
-            ) : null}
-            {activeReviewCount > 0 ? (
-              <span data-status="running">{activeReviewCount} reviewing</span>
-            ) : null}
-            {activeConsultationCount > 0 ? (
-              <span data-status="running">{activeConsultationCount} exploring</span>
+            {planning.status === "failed" ? (
+              <span data-status="fail">Plan failed</span>
             ) : null}
             <button
               ref={exploreToggleRef}
@@ -709,20 +820,17 @@ function App() {
                 workspacePanel.dispatchId === null
               }
               type="button"
-              aria-label="Explore current repository"
+              aria-label="Explore current repository with Codex (code read-only)"
               aria-controls="consultation-panel"
               aria-expanded={
                 workspacePanel?.kind === "consultation" &&
                 workspacePanel.dispatchId === null
               }
-              title="Explore current repository"
+              title="Explore current repository with Codex · Code read-only"
               disabled={!workspace || projectNavigationBusy}
               onClick={openExplore}
             >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="11" cy="11" r="6" />
-                <path d="m16 16 4 4" />
-              </svg>
+              <AppIcon icon={SearchCodeIcon} />
               <span>{projectConsultations.length}</span>
             </button>
             <button
@@ -743,49 +851,51 @@ function App() {
                 }
               }}
             >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 6h16M4 12h16M4 18h10" />
-              </svg>
-              <span>{(workspace?.tasks.length ?? 0) + visibleDispatches.length}</span>
+              <AppIcon icon={Task01Icon} />
+              <span>{workspace?.tasks.length ?? 0}</span>
             </button>
-            <details className="bs-status-panel">
-              <summary aria-label="Integration status">
-                <i data-status={validation?.overall ?? "idle"} aria-hidden="true" />
-                {statusLabels[validation?.overall ?? "idle"]}
-              </summary>
-              <div className="bs-status-panel__body">
-                <div className="bs-diagnostics__actions">
-                  <p>SQLite, Git, Codex CLI, and App Server</p>
-                  <div>
-                    <button
-                      className="bs-button bs-button--secondary"
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void runValidation()}
-                    >
-                      {busyAction === "validation" ? "Checking…" : "Run checks"}
-                    </button>
-                    <button
-                      className="bs-button bs-button--ghost"
-                      type="button"
-                      disabled={
-                        isBusy ||
-                        activeDispatches.length > 0 ||
-                        activeReviewCount > 0 ||
-                        activeConsultationCount > 0 ||
-                        validation?.appServer.status === "idle"
-                      }
-                      onClick={() => void stopAppServer()}
-                    >
-                      Stop App Server
-                    </button>
+            {showIntegrationStatus ? (
+              <details className="bs-status-panel">
+                <summary aria-label="Integration status">
+                  <i data-status={validation?.overall ?? "idle"} aria-hidden="true" />
+                  {statusLabels[validation?.overall ?? "idle"]}
+                </summary>
+                <div className="bs-status-panel__body">
+                  <div className="bs-diagnostics__actions">
+                    <p>SQLite, Git, Codex CLI, and App Server</p>
+                    <div>
+                      <button
+                        className="bs-button bs-button--secondary"
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void runValidation()}
+                      >
+                        <AppIcon icon={CheckListIcon} />
+                        {busyAction === "validation" ? "Checking…" : "Run checks"}
+                      </button>
+                      <button
+                        className="bs-button bs-button--ghost"
+                        type="button"
+                        disabled={
+                          isBusy ||
+                          activeDispatches.length > 0 ||
+                          activeReviewCount > 0 ||
+                          activeConsultationCount > 0 ||
+                          validation?.appServer.status === "idle"
+                        }
+                        onClick={() => void stopAppServer()}
+                      >
+                        <AppIcon icon={StopCircleIcon} />
+                        Stop App Server
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bs-check-grid">
+                    {validationChecks.map((check) => <CheckCard check={check} key={check.title} />)}
                   </div>
                 </div>
-                <div className="bs-check-grid">
-                  {validationChecks.map((check) => <CheckCard check={check} key={check.title} />)}
-                </div>
-              </div>
-            </details>
+              </details>
+            ) : null}
           </div>
         </header>
 
@@ -803,47 +913,59 @@ function App() {
                 onDiscuss={discussDispatch}
                 onMerge={mergeDispatch}
                 onOpenThread={openCodexTask}
-                onRequestChanges={requestDispatchChanges}
                 onReviewAgain={reviewDispatch}
+                onSetCriterionVerification={setDispatchCriterionVerification}
               />
             ) : (
               <section className="bs-dashboard" aria-labelledby="dashboard-heading">
                 <h1 className="bs-visually-hidden" id="dashboard-heading">Dashboard</h1>
-                {!currentPlan && workspace && inboxTasks.length > 0 ? (
-                  <header className="bs-region-header">
-                    <div className="bs-planning-state" data-status={planning.status}>
-                      <span>
-                        {planning.status === "scheduled" && "Plan update queued"}
-                        {planning.status === "running" && "Recompiling all open inputs…"}
-                        {planning.status === "failed" && `Planning failed: ${planning.error ?? "Unknown error"}`}
-                        {planning.status === "idle" && currentPlan && "Plan matches the current Inbox and HEAD"}
-                        {planning.status === "idle" && !currentPlan && "Waiting for the first plan"}
-                      </span>
-                      {planning.status === "failed" ? (
-                        <button type="button" onClick={() => void replan()}>Retry</button>
-                      ) : null}
-                    </div>
-                  </header>
-                ) : null}
-
-                {currentPlan ? (
+                {!currentPlan && workspace && planningActive ? (
+                  <div className="bs-plan-loading" role="status" aria-live="polite">
+                    <span className="bs-spinner" aria-hidden="true" />
+                    <strong>
+                      {planning.status === "scheduled"
+                        ? "Planning queued"
+                        : "Organizing tasks into packages"}
+                    </strong>
+                    <p>
+                      BacklogSmith is reconciling every open input with the current repository.
+                    </p>
+                  </div>
+                ) : currentPlan ? (
                   <PlanView
                     busy={isBusy && !projectNavigationBusy}
+                    busyOpenDispatchId={busyOpenDispatchId}
                     busyPackageId={busyPackageId}
                     inspectedPackageLogicalId={
                       workspacePanel?.kind === "package"
                         ? workspacePanel.logicalId
                         : null
                     }
+                    onCancel={cancelDispatch}
                     onDispatch={dispatchPackage}
                     onInspect={inspectPackage}
                     onMerge={mergeDispatch}
+                    onOpenCodex={openCodexTask}
+                    onOpenWorktree={openDispatchWorktree}
                     onReplan={replan}
                     onReview={showReview}
                     packageRows={packageRows}
                     plan={currentPlan}
                     planning={planning}
                   />
+                ) : workspace && planning.status === "failed" ? (
+                  <div className="bs-empty bs-empty--dashboard bs-empty--error" role="alert">
+                    <strong>Planning failed</strong>
+                    <p>{planning.error ?? "The first plan could not be created."}</p>
+                    <button
+                      className="bs-button bs-button--secondary"
+                      type="button"
+                      onClick={() => void replan()}
+                    >
+                      <AppIcon icon={RefreshIcon} />
+                      Retry planning
+                    </button>
+                  </div>
                 ) : (
                   <div className="bs-empty bs-empty--dashboard">
                     <strong>{workspace ? "No plan yet" : "Select a project"}</strong>
@@ -861,14 +983,8 @@ function App() {
           {workspacePanel?.kind === "history" ? (
             <HistorySidebar
               busy={isBusy}
-              dispatches={visibleDispatches}
-              onCancel={(dispatch) => void cancelDispatch(dispatch)}
               onClose={closeWorkspacePanel}
-              onCopyThread={(dispatch) => void copyCodexTaskId(dispatch)}
               onDeleteTask={(task) => void deleteTask(task)}
-              onMerge={(dispatch) => void mergeDispatch(dispatch)}
-              onOpenThread={(dispatch) => void openCodexTask(dispatch)}
-              onReview={showReview}
               onToggleTask={(task) => void toggleTask(task)}
               tasks={workspace?.tasks ?? []}
             />
@@ -903,17 +1019,30 @@ function App() {
             currentPlan ? (
               <PackageInspector
                 key={inspectedPackageRow.workPackage.logicalId}
+                busyTaskId={busyPlanItemId}
                 onClose={closeWorkspacePanel}
+                onUpdateTask={updatePlanItem}
                 packageRow={inspectedPackageRow}
                 plan={currentPlan}
+                planningActive={planningActive}
               />
             ) : null}
         </div>
 
+        {selectedReviewDispatch ? (
+          <PackagePatchComposer
+            key={selectedReviewDispatch.id}
+            busyAction={busyAction}
+            dispatch={selectedReviewDispatch}
+            onRequestChanges={requestDispatchChanges}
+          />
+        ) : null}
+
         <TaskComposer
           busy={busyAction === "create"}
-          enabled={workspace !== null && !projectNavigationBusy}
+          enabled={taskComposerVisible && workspace !== null && !projectNavigationBusy}
           onSubmit={createTask}
+          visible={taskComposerVisible}
         />
       </main>
     </div>

@@ -157,8 +157,9 @@ export async function inspectRepository(inputPath: string): Promise<InspectedRep
   if (worktrees.length === 0) {
     throw new Error("Git did not report any worktrees for this repository");
   }
+  const mainWorktree = worktrees.find((worktree) => worktree.isMain);
   return {
-    name: basename(root),
+    name: basename(mainWorktree?.root ?? root),
     commonDirectory: common,
     originUrl,
     selectedRoot: root,

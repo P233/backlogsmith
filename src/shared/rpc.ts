@@ -23,6 +23,30 @@ export interface ValidationSnapshot {
   appServer: ValidationCheck;
 }
 
+export type ConfirmationRequest =
+  | {
+      action: "delete-task";
+      subject: string;
+    }
+  | {
+      action: "dispatch-package";
+      subject: string;
+      repositoryHead: string;
+    }
+  | {
+      action: "cancel-dispatch";
+      subject: string;
+    }
+  | {
+      action: "merge-dispatch";
+      subject: string;
+    }
+  | {
+      action: "accept-review";
+      subject: string;
+      unresolvedGaps: boolean;
+    };
+
 export type TaskStatus = "inbox" | "done";
 
 export interface TaskItem {
@@ -190,7 +214,7 @@ export interface WorkPackage {
   tasks: PlanItem[];
 }
 
-export type PlanGenerationMode = "full" | "incremental";
+export type PlanGenerationMode = "full" | "incremental" | "manual";
 
 export interface PlanRecord {
   schemaVersion: 2;
@@ -232,6 +256,7 @@ export type ReviewCriterionVerdict =
   | "partial"
   | "failed"
   | "not_verified";
+export type ReviewGapKind = "implementation" | "verification";
 export type ReviewRecommendation =
   | "approve"
   | "changes_required"
@@ -265,6 +290,42 @@ export interface DispatchReviewCriterion {
   verdict: ReviewCriterionVerdict;
   evidence: string[];
   gap: string | null;
+  gapKind: ReviewGapKind | null;
+  manualVerification: {
+    evidence: string;
+    verifiedAt: string;
+    verdict: "passed" | "failed";
+  } | null;
+}
+
+export function effectiveReviewCriterionVerdict(
+  criterion: Pick<DispatchReviewCriterion, "manualVerification" | "verdict">,
+): ReviewCriterionVerdict {
+  return criterion.manualVerification?.verdict ?? criterion.verdict;
+}
+
+export function deriveReviewRecommendation(
+  criteria: DispatchReviewCriterion[],
+  risks: string[],
+): ReviewRecommendation {
+  if (
+    criteria.some((criterion) => {
+      const verdict = effectiveReviewCriterionVerdict(criterion);
+      return verdict === "failed" || verdict === "partial";
+    })
+  ) {
+    return "changes_required";
+  }
+  if (
+    risks.length > 0 ||
+    criteria.some((criterion) =>
+      effectiveReviewCriterionVerdict(criterion) === "not_verified" ||
+      (criterion.manualVerification === null && criterion.evidence.length === 0)
+    )
+  ) {
+    return "manual_review";
+  }
+  return "approve";
 }
 
 export interface DispatchReview {
@@ -309,8 +370,41 @@ export interface DispatchRevision {
   error: string | null;
 }
 
+export type DispatchActivityKind =
+  | "analysis"
+  | "command"
+  | "file-change"
+  | "plan"
+  | "tool";
+
+export type DispatchActivityStatus = "running" | "completed" | "failed";
+
+export interface DispatchActivityEvent {
+  id: string;
+  revisionNumber: number;
+  kind: DispatchActivityKind;
+  status: DispatchActivityStatus;
+  title: string;
+  detail: string | null;
+  startedAt: string;
+  completedAt: string | null;
+}
+
+export function settleDispatchActivity(
+  activity: DispatchActivityEvent[],
+  revisionNumber: number,
+  status: Exclude<DispatchActivityStatus, "running">,
+  completedAt: string,
+): DispatchActivityEvent[] {
+  return activity.map((event) =>
+    event.revisionNumber === revisionNumber && event.status === "running"
+      ? { ...event, status, completedAt }
+      : event
+  );
+}
+
 export interface DispatchRecord {
-  schemaVersion: 3;
+  schemaVersion: 4;
   id: string;
   providerId: string;
   repositoryId: string;
@@ -330,7 +424,9 @@ export interface DispatchRecord {
   revisionFeedback: DispatchFeedback[];
   pendingFeedback: DispatchFeedback[];
   revisions: DispatchRevision[];
+  activity: DispatchActivityEvent[];
   threadId: string | null;
+  threadPresentationRevision: number | null;
   turnId: string | null;
   model: string | null;
   status: DispatchStatus;
@@ -387,10 +483,31 @@ export function isDispatchRetryable(
 
 export type PlanningStatus = "idle" | "scheduled" | "running" | "failed";
 
+export interface PlanningPlacement {
+  packageIndex: number;
+  packageLogicalId: string;
+  packageTitle: string;
+  createdPackage: boolean;
+}
+
+export interface PlanningChange {
+  taskId: string;
+  taskPreview: string;
+  placements: PlanningPlacement[];
+}
+
+export interface PlanningResult {
+  completedAt: string;
+  generationMode: PlanGenerationMode;
+  packageCount: number;
+  changes: PlanningChange[];
+}
+
 export interface PlanningState {
   status: PlanningStatus;
   requestedAt: string | null;
   error: string | null;
+  lastResult: PlanningResult | null;
 }
 
 export interface WorkspaceSnapshot {
@@ -442,6 +559,10 @@ export type BacklogSmithRPC = {
         params: Record<string, never>;
         response: { path: string | null };
       };
+      confirmAction: {
+        params: ConfirmationRequest;
+        response: { confirmed: boolean };
+      };
       openProject: {
         params: { path: string };
         response: ApplicationSnapshot;
@@ -466,6 +587,16 @@ export type BacklogSmithRPC = {
         params: Record<string, never>;
         response: ApplicationSnapshot;
       };
+      updatePlanItem: {
+        params: {
+          planId: string;
+          packageLogicalId: string;
+          planItemId: string;
+          prompt: string;
+          acceptanceCriteria: string[];
+        };
+        response: ApplicationSnapshot;
+      };
       startDispatch: {
         params: { planId: string; packageId: string };
         response: ApplicationSnapshot;
@@ -486,6 +617,15 @@ export type BacklogSmithRPC = {
         params: { dispatchId: string; content: string };
         response: ApplicationSnapshot;
       };
+      setDispatchCriterionVerification: {
+        params: {
+          criterionId: string;
+          dispatchId: string;
+          evidence: string;
+          verdict: "passed" | "failed" | null;
+        };
+        response: ApplicationSnapshot;
+      };
       startConsultation: {
         params: { question: string; dispatchId?: string };
         response: ApplicationSnapshot;
@@ -503,6 +643,10 @@ export type BacklogSmithRPC = {
         response: ApplicationSnapshot;
       };
       openCodexTask: {
+        params: { dispatchId: string };
+        response: { opened: boolean };
+      };
+      openDispatchWorktree: {
         params: { dispatchId: string };
         response: { opened: boolean };
       };

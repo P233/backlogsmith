@@ -110,7 +110,7 @@ describe("AppStore", () => {
     const store = new AppStore(":memory:");
     store.saveProject(project());
     const dispatch: DispatchRecord = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       id: "d4978442-f4bd-43ad-8db2-69784a84990f",
       providerId: "codex",
       repositoryId,
@@ -134,7 +134,18 @@ describe("AppStore", () => {
       }],
       pendingFeedback: [],
       revisions: [],
+      activity: [{
+        id: "turn-1:command-1",
+        revisionNumber: 2,
+        kind: "command",
+        status: "running",
+        title: "Running tests",
+        detail: null,
+        startedAt: "2026-07-15T15:01:00.000Z",
+        completedAt: null,
+      }],
       threadId: "thread-1",
+      threadPresentationRevision: null,
       turnId: "turn-1",
       model: "test-model",
       status: "running",
@@ -179,6 +190,11 @@ describe("AppStore", () => {
       error: "Previous session ended",
       pendingFeedback: [{
         content: "Preserve this interrupted revision request.",
+      }],
+      activity: [{
+        id: "turn-1:command-1",
+        status: "failed",
+        completedAt: "2026-07-15T16:00:00.000Z",
       }],
       updatedAt: "2026-07-15T16:00:00.000Z",
     });

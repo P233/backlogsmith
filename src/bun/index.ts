@@ -1,6 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { BrowserView, BrowserWindow, Updater, Utils } from "electrobun/bun";
+import {
+  ApplicationMenu,
+  BrowserView,
+  BrowserWindow,
+  Updater,
+  Utils,
+} from "electrobun/bun";
 import type { BacklogSmithRPC } from "../shared/rpc";
 import { AppStore } from "./app-store";
 import { ApplicationService } from "./application-service";
@@ -9,6 +15,7 @@ import { CodexConsultant } from "./codex-consultant";
 import { CodexDispatcher } from "./codex-dispatcher";
 import { CodexPlanner } from "./codex-planner";
 import { CodexReviewer } from "./codex-reviewer";
+import { createConfirmationDialog } from "./confirmation-dialog";
 import { DispatchService } from "./dispatch-service";
 import { ConsultationService } from "./consultation-service";
 import { ManagedWorktreeService } from "./managed-worktree-service";
@@ -16,6 +23,7 @@ import { PlanningService } from "./planning-service";
 import { ProjectDiscoveryService } from "./project-discovery-service";
 import { ProjectRegistryService } from "./project-registry-service";
 import { TaskService } from "./task-service";
+import { openDirectoryInTerminal } from "./terminal";
 import { ValidationService } from "./validation-service";
 
 const DEV_SERVER_URL = "http://127.0.0.1:5183";
@@ -75,6 +83,10 @@ const consultationService = new ConsultationService(
   store,
   new CodexConsultant(appServer),
   projectRegistryService,
+  {
+    assertPackagePresentationIdle: (dispatchId) =>
+      dispatchService.assertPackagePresentationIdle(dispatchId),
+  },
 );
 const applicationService = new ApplicationService(
   store,
@@ -85,6 +97,36 @@ const applicationService = new ApplicationService(
   dispatchService,
   consultationService,
 );
+
+if (process.platform === "darwin") {
+  ApplicationMenu.setApplicationMenu([
+    {
+      submenu: [
+        { role: "about" },
+        { type: "separator" },
+        { role: "hide" },
+        { role: "hideOthers" },
+        { role: "showAll" },
+        { type: "separator" },
+        { role: "quit" },
+      ],
+    },
+    {
+      label: "Edit",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "pasteAndMatchStyle" },
+        { role: "delete" },
+        { role: "selectAll" },
+      ],
+    },
+  ]);
+}
 dispatchService.recoverInterrupted();
 await dispatchService.recoverRetainedStarts();
 consultationService.recoverInterrupted();
@@ -112,18 +154,26 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
         });
         return { path: paths[0] || null };
       },
+      confirmAction: async (params) => {
+        const { confirmId, ...dialog } = createConfirmationDialog(params);
+        const { response } = await Utils.showMessageBox(dialog);
+        return { confirmed: response === confirmId };
+      },
       openProject: (params) => applicationService.openProject(params),
       selectWorktree: (params) => applicationService.selectWorktree(params),
       createTask: (params) => applicationService.createTask(params),
       setTaskStatus: (params) => applicationService.setTaskStatus(params),
       deleteTask: (params) => applicationService.deleteTask(params),
       replan: () => applicationService.replan(),
+      updatePlanItem: (params) => applicationService.updatePlanItem(params),
       startDispatch: (params) => applicationService.startDispatch(params),
       cancelDispatch: (params) => applicationService.cancelDispatch(params),
       reviewDispatch: (params) => applicationService.reviewDispatch(params),
       acceptDispatchReview: (params) => applicationService.acceptDispatchReview(params),
       requestDispatchChanges: (params) =>
         applicationService.requestDispatchChanges(params),
+      setDispatchCriterionVerification: (params) =>
+        applicationService.setDispatchCriterionVerification(params),
       startConsultation: (params) => applicationService.startConsultation(params),
       continueConsultation: (params) =>
         applicationService.continueConsultation(params),
@@ -131,13 +181,18 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
         applicationService.cancelConsultation(params),
       mergeDispatch: (params) => applicationService.mergeDispatch(params),
       openCodexTask: async (params) => {
-        const threadId = await applicationService.getCodexThreadId(params);
+        const threadId = await applicationService.prepareCodexThread(params);
         return {
           opened: Utils.openExternal(
             `codex://threads/${encodeURIComponent(threadId)}`,
           ),
         };
       },
+      openDispatchWorktree: async (params) => ({
+        opened: await openDirectoryInTerminal(
+          await applicationService.getDispatchWorktreePath(params),
+        ),
+      }),
     },
     messages: {},
   },

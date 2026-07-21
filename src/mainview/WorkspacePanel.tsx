@@ -1,4 +1,6 @@
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
+import { AppIcon } from "./AppIcon";
 
 interface WorkspacePanelProps {
   children: ReactNode;
@@ -6,6 +8,7 @@ interface WorkspacePanelProps {
   id: string;
   onClose: () => void;
   title: string;
+  variant?: "default" | "wide";
 }
 
 export function WorkspacePanel({
@@ -14,10 +17,16 @@ export function WorkspacePanel({
   id,
   onClose,
   title,
+  variant = "default",
 }: WorkspacePanelProps) {
   const headingId = `${id}-heading`;
   return (
-    <aside className="bs-workspace-panel" id={id} aria-labelledby={headingId}>
+    <aside
+      className="bs-workspace-panel"
+      data-size={variant}
+      id={id}
+      aria-labelledby={headingId}
+    >
       <header className="bs-workspace-panel__header">
         <div>
           <span className="bs-section-label">{eyebrow}</span>
@@ -30,9 +39,7 @@ export function WorkspacePanel({
           title={`Close ${title}`}
           onClick={onClose}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m6 6 12 12M18 6 6 18" />
-          </svg>
+          <AppIcon icon={Cancel01Icon} />
         </button>
       </header>
       <div className="bs-workspace-panel__body">{children}</div>

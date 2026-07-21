@@ -1,3 +1,4 @@
+import { InboxDownloadIcon } from "@hugeicons/core-free-icons";
 import {
   memo,
   useLayoutEffect,
@@ -6,17 +7,20 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import { AppIcon } from "./AppIcon";
 
 interface TaskComposerProps {
   busy: boolean;
   enabled: boolean;
   onSubmit: (content: string) => Promise<boolean>;
+  visible: boolean;
 }
 
 export const TaskComposer = memo(function TaskComposer({
   busy,
   enabled,
   onSubmit,
+  visible,
 }: TaskComposerProps) {
   const [content, setContent] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -50,13 +54,14 @@ export const TaskComposer = memo(function TaskComposer({
   }
 
   return (
-    <section className="bs-composer-dock" aria-label="Task input">
+    <section className="bs-composer-dock" aria-label="Task input" hidden={!visible}>
       <form className="bs-composer" onSubmit={(event) => void submitTask(event)}>
         <label className="bs-field">
           <span className="bs-visually-hidden">What should change?</span>
           <textarea
             ref={textareaRef}
             value={content}
+            aria-keyshortcuts="Meta+Enter Control+Enter"
             onChange={(event) => setContent(event.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Add features, fixes, constraints, or unfinished ideas…"
@@ -70,18 +75,17 @@ export const TaskComposer = memo(function TaskComposer({
           <span>
             {content.length >= 16_000
               ? `${content.length.toLocaleString()}/20,000`
-              : "⌘ / Ctrl + Enter"}
+              : "⌘ Enter to add"}
           </span>
           <button
             className="bs-button bs-button--primary"
             type="submit"
+            title="Add this input to Inbox and reorganize the plan"
             aria-keyshortcuts="Meta+Enter Control+Enter"
             disabled={!enabled || busy || content.trim().length === 0}
           >
-            <span>{busy ? "Submitting…" : "Add to plan"}</span>
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="m4 10 11-6-3.5 12-2.2-4.3L4 10Z" />
-            </svg>
+            <AppIcon icon={InboxDownloadIcon} size={15} />
+            <span>{busy ? "Submitting…" : "Add to Inbox"}</span>
           </button>
         </div>
       </form>

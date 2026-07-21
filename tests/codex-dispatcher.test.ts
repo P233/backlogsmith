@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { CodexDispatcher } from "../src/bun/codex-dispatcher";
 import { CodexTurnStartUncertainError } from "../src/bun/codex";
 import { DispatchStartUncertainError } from "../src/bun/dispatch-service";
+import type { DispatchActivityUpdate } from "../src/bun/dispatch-service";
 import type {
   DispatchRecord,
   PlanRecord,
@@ -74,7 +75,7 @@ const plan: PlanRecord = {
 };
 
 const dispatch: DispatchRecord = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   id: "d4978442-f4bd-43ad-8db2-69784a84990f",
   providerId: "codex",
   repositoryId: project.repositoryId,
@@ -99,7 +100,9 @@ const dispatch: DispatchRecord = {
   revisionFeedback: [],
   pendingFeedback: [],
   revisions: [],
+  activity: [],
   threadId: "thread-1",
+  threadPresentationRevision: null,
   turnId: null,
   model: null,
   status: "starting",
@@ -123,14 +126,75 @@ describe("CodexDispatcher", () => {
   test("requires and parses a structured semantic outcome", async () => {
     let receivedSchema: Record<string, unknown> | undefined;
     let preparedCommand = "";
+    const activity: DispatchActivityUpdate[] = [];
     const dispatcher = new CodexDispatcher({
       prepareWorkspaceTurn: async (command) => {
         preparedCommand = command;
       },
-      startWorkspaceTurn: async (_command, cwd, prompt, outputSchema) => {
+      startWorkspaceTurn: async (
+        _command,
+        cwd,
+        prompt,
+        outputSchema,
+        onActivity,
+      ) => {
         expect(cwd).toBe(project.root);
         expect(prompt).toContain("BacklogSmith owns the single package commit");
+        expect(prompt).toContain(
+          "Do not emit progress messages, partial results, or an outcome object",
+        );
+        expect(prompt).toContain(
+          "The first outcome object you emit must be the final response",
+        );
+        expect(prompt).toContain(
+          "documented option that disables only the nested tool sandbox",
+        );
+        expect(prompt).toContain(
+          "treat an aggregate check as satisfied only when every constituent passes",
+        );
         receivedSchema = outputSchema;
+        onActivity?.({
+          type: "item-completed",
+          threadId: "thread-1",
+          turnId: "turn-1",
+          atMs: Date.parse("2026-07-16T12:01:00.000Z"),
+          item: {
+            id: "command-1",
+            type: "commandExecution",
+            command: "SECRET_TOKEN=hidden bun test",
+            status: "completed",
+            exitCode: 0,
+            durationMs: 1_250,
+            aggregatedOutput: "private output",
+          },
+        });
+        onActivity?.({
+          type: "plan-updated",
+          threadId: "thread-1",
+          turnId: "turn-1",
+          atMs: Date.parse("2026-07-16T12:03:00.000Z"),
+          explanation: "private reasoning",
+          plan: [
+            { step: "Inspect implementation", status: "completed" },
+            { step: "Run focused tests", status: "inProgress" },
+          ],
+        });
+        onActivity?.({
+          type: "item-completed",
+          threadId: "thread-1",
+          turnId: "turn-1",
+          atMs: Date.parse("2026-07-16T12:02:00.000Z"),
+          item: {
+            id: "files-1",
+            type: "fileChange",
+            status: "completed",
+            changes: [{
+              path: "/managed/package/src/index.ts",
+              kind: "update",
+              diff: "private diff",
+            }],
+          },
+        });
         return {
           threadId: "thread-1",
           turnId: "turn-1",
@@ -146,6 +210,9 @@ describe("CodexDispatcher", () => {
       startWorkspaceFollowupTurn: async () => {
         throw new Error("Unexpected follow-up turn");
       },
+      appendReadableReportTurn: async () => {
+        throw new Error("Unexpected presentation turn");
+      },
       interruptWorkspaceTurn: async () => undefined,
     }, async () => ({
       command: "fake-codex",
@@ -156,8 +223,41 @@ describe("CodexDispatcher", () => {
 
     await dispatcher.prepare();
     expect(preparedCommand).toBe("fake-codex");
-    const execution = await dispatcher.start({ project, plan, workPackage });
+    const execution = await dispatcher.start({
+      onActivity: (event) => activity.push(event),
+      project,
+      plan,
+      workPackage,
+    });
     expect(receivedSchema).toMatchObject({ type: "object", additionalProperties: false });
+    expect(activity).toEqual([
+      {
+        at: "2026-07-16T12:01:00.000Z",
+        detail: "Completed · 1.3s",
+        id: "turn-1:command-1",
+        kind: "command",
+        status: "completed",
+        title: "Tests completed",
+      },
+      {
+        at: "2026-07-16T12:03:00.000Z",
+        detail: "1 of 2 steps complete",
+        id: "turn-1:plan",
+        kind: "plan",
+        status: "running",
+        title: "Run focused tests",
+      },
+      {
+        at: "2026-07-16T12:02:00.000Z",
+        detail: "src/index.ts",
+        id: "turn-1:files-1",
+        kind: "file-change",
+        status: "completed",
+        title: "Updated files",
+      },
+    ]);
+    expect(JSON.stringify(activity)).not.toContain("SECRET_TOKEN");
+    expect(JSON.stringify(activity)).not.toContain("private");
     await expect(execution.completion).resolves.toEqual({
       outcome: "succeeded",
       summary: "Implemented and verified the package.",
@@ -178,6 +278,9 @@ describe("CodexDispatcher", () => {
       startWorkspaceFollowupTurn: async () => {
         throw new Error("Unexpected follow-up turn");
       },
+      appendReadableReportTurn: async () => {
+        throw new Error("Unexpected presentation turn");
+      },
       interruptWorkspaceTurn: async () => undefined,
     }, async () => ({
       command: "fake-codex",
@@ -187,7 +290,12 @@ describe("CodexDispatcher", () => {
     }));
 
     try {
-      await dispatcher.start({ project, plan, workPackage });
+      await dispatcher.start({
+        onActivity: () => undefined,
+        project,
+        plan,
+        workPackage,
+      });
       throw new Error("Expected dispatcher.start to reject");
     } catch (error) {
       expect(error).toBeInstanceOf(DispatchStartUncertainError);
@@ -224,6 +332,9 @@ describe("CodexDispatcher", () => {
           })),
         };
       },
+      appendReadableReportTurn: async () => {
+        throw new Error("Unexpected presentation turn");
+      },
       interruptWorkspaceTurn: async () => undefined,
     }, async () => ({
       command: "fake-codex",
@@ -233,6 +344,7 @@ describe("CodexDispatcher", () => {
     }));
 
     const execution = await dispatcher.revise({
+      onActivity: () => undefined,
       dispatch,
       feedback: [{
         id: "7d438930-604f-4bb5-949b-6d1e9f6d52c0",
@@ -248,5 +360,61 @@ describe("CodexDispatcher", () => {
     await expect(execution.completion).resolves.toMatchObject({
       outcome: "succeeded",
     });
+  });
+
+  test("prepares a human-readable report in the existing package thread", async () => {
+    const received: Array<{
+      command: string;
+      cwd: string;
+      report: string;
+      threadId: string;
+    }> = [];
+    const dispatcher = new CodexDispatcher({
+      startWorkspaceTurn: async () => {
+        throw new Error("Unexpected initial turn");
+      },
+      startWorkspaceFollowupTurn: async () => {
+        throw new Error("Unexpected revision turn");
+      },
+      appendReadableReportTurn: async (command, threadId, cwd, report) => {
+        received.push({ command, cwd, report, threadId });
+      },
+      interruptWorkspaceTurn: async () => undefined,
+    }, async () => ({
+      command: "fake-codex",
+      source: "path",
+      version: "test",
+      warning: null,
+    }));
+
+    await dispatcher.prepareThreadForViewing({
+      ...dispatch,
+      status: "completed",
+      agentOutcome: "succeeded",
+      finalResponse: "Implemented and verified the package.",
+      validation: ["bun test passed"],
+      risks: ["Manual visual verification remains"],
+    });
+
+    expect(received).toEqual([{
+      command: "fake-codex",
+      cwd: project.root,
+      threadId: "thread-1",
+      report: `# Implement package
+
+**Revision 2 · Completed**
+
+## Summary
+
+Implemented and verified the package.
+
+## Validation
+
+- bun test passed
+
+## Remaining risks
+
+- Manual visual verification remains`,
+    }]);
   });
 });
