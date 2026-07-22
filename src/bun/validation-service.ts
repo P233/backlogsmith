@@ -12,6 +12,12 @@ const validationInputSchema = z.object({
   projectPath: z.string().trim().max(4096).optional(),
 });
 
+type ValidationAppServer = Pick<CodexAppServerClient, "connect" | "stop">;
+
+interface ValidationServiceDependencies {
+  resolveCodex?: typeof resolveCodexCli;
+}
+
 const idleCheck = (title: string, detail: string): ValidationCheck => ({
   status: "idle",
   title,
@@ -56,11 +62,16 @@ export class ValidationService {
   private snapshot = initialSnapshot();
   private activeRun: Promise<ValidationSnapshot> | null = null;
   private listener: ((snapshot: ValidationSnapshot) => void) | null = null;
+  private readonly resolveCodex: typeof resolveCodexCli;
+  private shuttingDown = false;
 
   constructor(
     private readonly store: AppStore,
-    private readonly appServer: CodexAppServerClient,
-  ) {}
+    private readonly appServer: ValidationAppServer,
+    dependencies: ValidationServiceDependencies = {},
+  ) {
+    this.resolveCodex = dependencies.resolveCodex ?? resolveCodexCli;
+  }
 
   setListener(listener: (snapshot: ValidationSnapshot) => void): void {
     this.listener = listener;
@@ -70,7 +81,14 @@ export class ValidationService {
     return structuredClone(this.snapshot);
   }
 
+  isActive(): boolean {
+    return this.activeRun !== null;
+  }
+
   run(input: unknown): Promise<ValidationSnapshot> {
+    if (this.shuttingDown) {
+      throw new Error("BacklogSmith is shutting down");
+    }
     if (this.activeRun) {
       return this.activeRun;
     }
@@ -79,6 +97,15 @@ export class ValidationService {
       this.activeRun = null;
     });
     return this.activeRun;
+  }
+
+  async prepareForShutdown(): Promise<void> {
+    this.shuttingDown = true;
+    this.listener = null;
+    const activeRun = this.activeRun;
+    if (activeRun) {
+      await Promise.allSettled([activeRun]);
+    }
   }
 
   async stopAppServer(): Promise<ValidationSnapshot> {
@@ -126,7 +153,10 @@ export class ValidationService {
 
     const projectTask = this.checkProject(projectPath);
     try {
-      const codex = await resolveCodexCli();
+      const codex = await this.resolveCodex();
+      if (this.shuttingDown) {
+        throw new Error("BacklogSmith closed before validation completed");
+      }
       this.snapshot.codexCli = {
         status: codex.warning ? "warn" : "pass",
         title: "Codex CLI",

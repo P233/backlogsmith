@@ -139,11 +139,14 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       runValidation: (params) => validationService.run(params),
       stopAppServer: () => {
         if (
+          validationService.isActive() ||
           planningService.isActive() ||
           dispatchService.isActive() ||
           consultationService.isActive()
         ) {
-          throw new Error("Codex App Server cannot be stopped while agent work is active");
+          throw new Error(
+            "Codex App Server cannot be stopped while validation or agent work is active",
+          );
         }
         return validationService.stopAppServer();
       },
@@ -232,13 +235,18 @@ mainWindow.on("close", () => {
   }
   isClosing = true;
   planningService.stop();
+  const validationShutdown = validationService.prepareForShutdown();
   const consultationShutdown = consultationService.prepareForShutdown(
     () => appServer.stop(),
   );
   const dispatchShutdown = dispatchService.prepareForShutdown(
     () => consultationShutdown,
   );
-  void Promise.allSettled([consultationShutdown, dispatchShutdown]).finally(() => {
+  void Promise.allSettled([
+    validationShutdown,
+    consultationShutdown,
+    dispatchShutdown,
+  ]).finally(() => {
     store.close();
     Utils.quit();
   });
