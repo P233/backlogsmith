@@ -946,6 +946,7 @@ function App() {
                           activeDispatches.length > 0 ||
                           activeReviewCount > 0 ||
                           activeConsultationCount > 0 ||
+                          planningActive ||
                           validation?.appServer.status === "idle"
                         }
                         onClick={() => void stopAppServer()}

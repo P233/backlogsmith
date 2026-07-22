@@ -138,7 +138,11 @@ const rpc = BrowserView.defineRPC<BacklogSmithRPC>({
       getValidationStatus: () => validationService.getSnapshot(),
       runValidation: (params) => validationService.run(params),
       stopAppServer: () => {
-        if (dispatchService.isActive() || consultationService.isActive()) {
+        if (
+          planningService.isActive() ||
+          dispatchService.isActive() ||
+          consultationService.isActive()
+        ) {
           throw new Error("Codex App Server cannot be stopped while agent work is active");
         }
         return validationService.stopAppServer();

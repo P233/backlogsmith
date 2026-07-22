@@ -222,6 +222,10 @@ export class PlanningService {
       : { status: "idle", requestedAt: null, error: null, lastResult: null };
   }
 
+  isActive(): boolean {
+    return this.jobs.size > 0;
+  }
+
   request(registered: RegisteredProject): void {
     if (this.stopped) {
       return;

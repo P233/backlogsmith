@@ -661,6 +661,46 @@ describe("ConsultationService", () => {
     store.close();
   });
 
+  test("keeps a successful late response interrupted after cancellation", async () => {
+    const store = new AppStore(":memory:");
+    store.saveProject(projectRecord);
+    const completion = deferred<ConsultationResponse>();
+    const service = new ConsultationService(store, {
+      providerId: "test-agent",
+      start: async () => ({
+        threadId: "thread-consultation",
+        turnId: "codex-turn",
+        model: "test-model",
+        completion: completion.promise,
+      }),
+      followup: async () => {
+        throw new Error("not used");
+      },
+      cancel: async () => undefined,
+    }, new ProjectRegistryService(store), {
+      collectContextFingerprint: async () => "context",
+      createId: (() => {
+        const ids = [consultationId, firstTurnId];
+        return () => ids.shift() ?? "unexpected-id";
+      })(),
+    });
+    const registered = { project: projectRecord, selected: project };
+    await service.start(registered, { question: "Inspect this repository" });
+
+    await service.cancel(registered, { consultationId });
+    completion.resolve(firstResponse);
+    await settle();
+
+    expect(store.getConsultation(consultationId)).toMatchObject({
+      status: "interrupted",
+      turns: [{
+        status: "interrupted",
+        response: null,
+      }],
+    });
+    store.close();
+  });
+
   test("stops the App Server before waiting for active observers", async () => {
     const store = new AppStore(":memory:");
     store.saveProject(projectRecord);

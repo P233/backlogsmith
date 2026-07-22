@@ -259,8 +259,10 @@ describe("PlanningService", () => {
     service.request(registered);
 
     expect(service.getState(worktreeId).status).toBe("scheduled");
+    expect(service.isActive()).toBe(true);
     expect(published).toBe(0);
     service.stop();
+    expect(service.isActive()).toBe(false);
     store.close();
   });
 

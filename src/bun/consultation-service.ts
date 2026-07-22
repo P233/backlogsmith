@@ -227,6 +227,9 @@ export class ConsultationService {
     try {
       await this.executor.cancel(active.threadId, active.turnId);
     } catch (error) {
+      if (this.active.get(consultationId) !== active) {
+        return;
+      }
       this.cancelled.delete(consultationId);
       throw error;
     }
@@ -417,6 +420,18 @@ export class ConsultationService {
   ): Promise<void> {
     try {
       const response = await completion;
+      if (this.cancelled.has(consultationId) || this.shuttingDown) {
+        this.failTurn(
+          consultationId,
+          localTurnId,
+          new Error(
+            this.shuttingDown
+              ? "BacklogSmith closed before the consultation completed"
+              : "Consultation stopped by user",
+          ),
+        );
+        return;
+      }
       const current = this.store.getConsultation(consultationId);
       if (!current) {
         return;
