@@ -1,31 +1,49 @@
 # BacklogSmith
 
-> ### 🛠️ Built entirely by GPT-5.6 Sol — an OpenAI Build Week project
-> Every line of BacklogSmith was written through an iterative collaboration with **GPT-5.6 Sol**. At runtime, the app itself uses **GPT-5.3 Codex Spark** to plan and review the work — so BacklogSmith is both a product *for* agent-assisted coding and a product *of* it.
-
 A local-first, repository-aware task planner and coding-agent dispatcher built with Electrobun.
 
 BacklogSmith is built for the messy middle of vibe coding: the changes you want to make rarely arrive as a clean backlog — they're fragmented, out of order, and easy to forget, especially the small product and UX details you notice along the way. Drop rough requirements into an Inbox attached to a Git repository, and BacklogSmith preserves your original entries, checks a bounded snapshot of the repository, and keeps a live plan of commit-sized work packages.
 
 A small change gets the smallest safe adjustment to that plan; overlapping, cross-cutting, or stale requirements trigger a larger reorganization instead. Each package carries a precise implementation prompt and its own acceptance criteria — editable before you approve anything — and every approved package runs in an isolated Git worktree, is independently reviewed against those same criteria, and is committed and merged only on your confirmation, never pushed on the agent's behalf.
 
-## Current milestone
+BacklogSmith was created as an OpenAI Build Week project and as a real vibe-coding experiment: the entire project was built end-to-end in ChatGPT with **GPT-5.6 Sol** through an iterative loop of prompting, reviewing, revising, and committing. Inside the app, planning and review use **GPT-5.3 Codex Spark**; package execution uses the Codex model and reasoning effort selected by the user at dispatch time.
 
-- Discover recent readable Git projects from Codex task history, with a native folder chooser as the explicit fallback.
-- Persist stable repository and worktree IDs resolved from Git common-directory and worktree metadata.
-- Capture each repository-owned raw requirement as one unstructured content block so every linked worktree shares one Inbox.
-- Complete, reopen, and delete tasks through an allowlisted typed RPC boundary.
-- Automatically coalesce Inbox changes and ask Codex to split, merge, group, and order the complete Inbox against a bounded repository snapshot.
-- Persist immutable plans containing source-input links, dependency edges, commit messages, likely files, coding-agent prompts, and acceptance criteria.
-- Confirm each work package before BacklogSmith creates a managed branch and worktree from the plan HEAD.
-- Run independent packages concurrently, while preventing duplicate dispatch and blocking unmet dependencies.
-- Keep Codex edits uncommitted, then let BacklogSmith create and verify the package's single local commit; never push or merge from the agent turn.
-- Re-check repository context before dispatch and expose a user-controlled merge action that aborts cleanly on conflicts.
-- Persist dispatch status, managed worktree identity, Codex thread identity, results, merge readiness, and merge commits.
-- Cancel active turns through `turn/interrupt`, open their persisted task in Codex, or copy the task ID.
-- Return and publish one authoritative application snapshot after every selection, mutation, planning run, or background lifecycle transition.
+## Demo
 
-The next milestone expands real-agent failure validation and packaged UI automation. Provider adapters for Claude Code and other coding agents follow after the Codex lifecycle contract is exercised against those scenarios.
+- Devpost: <https://devpost.com/software/backlog-smith>
+- Demo video: <https://youtu.be/U_et6GXmBsw>
+
+## Workflow
+
+Capture rough requirements, let BacklogSmith compile them into work packages, approve the package you want to run, dispatch it to Codex in an isolated worktree, review the result against the package acceptance criteria, request changes if needed, then accept and merge when the work is ready.
+
+```text
+Capture -> Plan -> Approve -> Dispatch -> Review -> Request changes or Accept -> Merge
+```
+
+## What works today
+
+- Project discovery from recent Codex task history, with a native folder chooser fallback.
+- A repository-owned Inbox that preserves raw, messy requirements.
+- Automatic planning that splits, merges, groups, and orders the Inbox into commit-sized packages.
+- Incremental replanning for small additions, with full reconciliation when requirements overlap or the repository context changes.
+- Editable implementation prompts and acceptance criteria for every package.
+- Isolated Git worktrees and branches for approved package execution.
+- Parallel dispatch for independent packages, with dependency blocking for ordered work.
+- Independent review, follow-up changes, one verified local commit, and user-confirmed merge.
+
+## Current limitations
+
+- BacklogSmith currently supports Codex as the execution provider.
+- Real-agent failure scenarios and packaged UI automation still need broader coverage.
+- Production distribution still needs platform signing, notarization, updater validation, and multi-platform release checks.
+- The macOS ChatGPT-bundled Codex binary is a development fallback only; production should use a supported user-installed CLI or an approved distribution strategy.
+
+## Next
+
+- Expand real-agent failure validation and packaged UI automation.
+- Add an in-app diff and stronger acceptance-criteria validation before human review.
+- Add provider adapters for Claude Code and other coding agents after the Codex lifecycle contract is fully exercised.
 
 ## How compilation works
 
@@ -47,12 +65,14 @@ Output is validated **fail-closed** before it is stored: every Inbox requirement
 - A working Codex CLI installation, or `CODEX_PATH` pointing to one
 - Git for repository probing
 
-## Run
+## Run locally for development
 
 ```bash
 bun install
 bun run start
 ```
+
+`bun run start` launches the development watch workflow.
 
 For a headless protocol check:
 
