@@ -2,6 +2,7 @@ import { JsonLineDecoder } from "../../src/bun/json-line-decoder";
 
 const decoder = new JsonLineDecoder();
 const ANALYSIS_MODEL = "gpt-5.3-codex-spark";
+const ANALYSIS_EFFORT = "xhigh";
 const EXECUTION_MODEL = "gpt-5.6-sol";
 const EXECUTION_EFFORT = "high";
 let initialized = false;
@@ -316,10 +317,10 @@ function handle(value: unknown): void {
       send({ id: message.id, error: { code: -32000, message: "Missing prompt" } });
       return;
     }
-    if (
-      (threadMode === "workspace" || threadMode === "presentation") &&
-      params.effort !== EXECUTION_EFFORT
-    ) {
+    const expectedEffort = threadMode === "workspace" || threadMode === "presentation"
+      ? EXECUTION_EFFORT
+      : ANALYSIS_EFFORT;
+    if (params.effort !== expectedEffort) {
       send({ id: message.id, error: { code: -32000, message: "Wrong effort" } });
       return;
     }

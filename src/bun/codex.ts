@@ -186,6 +186,7 @@ export class CodexTurnStartUncertainError extends Error {
 
 const CHATGPT_MAC_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex";
 const BACKLOGSMITH_ANALYSIS_MODEL = "gpt-5.3-codex-spark";
+const BACKLOGSMITH_ANALYSIS_EFFORT = "xhigh";
 const MAX_MODEL_LIST_PAGES = 20;
 const MAX_THREAD_LIST_PAGES = 100;
 const PLANNING_TURN_TIMEOUT_MS = 180_000;
@@ -539,6 +540,7 @@ export class CodexAppServerClient {
       cwd,
       developerInstructions:
         "You are BacklogSmith's planning engine. Do not call tools, run commands, read files, or modify the workspace. Use only the repository context and tasks supplied in the user message. Return only the requested structured result.",
+      effort: BACKLOGSMITH_ANALYSIS_EFFORT,
       ephemeral: true,
       model: BACKLOGSMITH_ANALYSIS_MODEL,
       outputSchema,
@@ -616,6 +618,7 @@ export class CodexAppServerClient {
       cwd,
       developerInstructions:
         "You are BacklogSmith's repository advisor. This is a strictly read-only consultation. Inspect only the repository evidence needed to answer the user's question, never modify files or create commits, distinguish observed facts from inference, and return only the requested structured result.",
+      effort: BACKLOGSMITH_ANALYSIS_EFFORT,
       ephemeral: false,
       model: BACKLOGSMITH_ANALYSIS_MODEL,
       outputSchema,
@@ -638,6 +641,7 @@ export class CodexAppServerClient {
       cwd,
       developerInstructions:
         "You are continuing a BacklogSmith repository consultation. Work strictly read-only in the current repository state. Answer the new question using targeted code evidence and the existing conversation, never modify files or create commits, distinguish observed facts from inference, and return only the requested structured result.",
+      effort: BACKLOGSMITH_ANALYSIS_EFFORT,
       ephemeral: false,
       model: BACKLOGSMITH_ANALYSIS_MODEL,
       outputSchema,
@@ -801,6 +805,7 @@ export class CodexAppServerClient {
       cwd,
       developerInstructions:
         "You are BacklogSmith's independent acceptance reviewer. Inspect the managed worktree and its uncommitted diff, but never modify files, create commits, or trust the implementation agent's summary without evidence. Evaluate every supplied acceptance criterion and return only the requested structured result.",
+      effort: BACKLOGSMITH_ANALYSIS_EFFORT,
       ephemeral: true,
       model: BACKLOGSMITH_ANALYSIS_MODEL,
       outputSchema,
