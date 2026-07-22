@@ -216,6 +216,70 @@ describe("ManagedWorktreeService", () => {
     ).rejects.toThrow("contains changes and was retained");
     expect(store.getWorktree(managedWorktreeId)?.state).toBe("available");
     await rm(changedPath, { recursive: true, force: true });
+
+    const unregisteredPath = await mkdtemp(
+      join(tmpdir(), "backlogsmith-unregistered-worktree-"),
+    );
+    const unregisteredProject = {
+      ...project,
+      worktrees: project.worktrees.map((worktree) =>
+        worktree.id === managedWorktreeId
+          ? { ...worktree, root: unregisteredPath }
+          : worktree
+      ),
+    };
+    store.saveProject(unregisteredProject);
+    const unregisteredCalls: string[] = [];
+    const unregisteredManager = new ManagedWorktreeService(registry, "/unused", {
+      runGit: async (_cwd, args) => {
+        unregisteredCalls.push(args.join(" "));
+        if (args[0] === "worktree" && args[1] === "list") {
+          return { stdout: "", stderr: "" };
+        }
+        if (args[0] === "branch" && args[1] === "--list") {
+          return { stdout: "  backlogsmith/package", stderr: "" };
+        }
+        if (args[0] === "branch" && args[1] === "-D") {
+          return { stdout: "", stderr: "" };
+        }
+        throw new Error(`Unexpected Git command: ${args.join(" ")}`);
+      },
+    });
+    await expect(
+      unregisteredManager.cleanupPersisted({
+        repositoryId,
+        baseWorktreeId,
+        worktreeId: managedWorktreeId,
+        worktreePath: unregisteredPath,
+        branch: "backlogsmith/package",
+        repositoryHead: "abc123",
+      }),
+    ).rejects.toThrow("directory remains");
+    expect(unregisteredCalls).not.toContain("branch -D backlogsmith/package");
+    expect(store.getWorktree(managedWorktreeId)?.state).toBe("available");
+
+    store.saveProject({
+      ...unregisteredProject,
+      worktrees: unregisteredProject.worktrees.map((worktree) =>
+        worktree.id === managedWorktreeId
+          ? { ...worktree, state: "missing" as const }
+          : worktree
+      ),
+    });
+    unregisteredCalls.length = 0;
+    await expect(
+      unregisteredManager.cleanupPersisted({
+        repositoryId,
+        baseWorktreeId,
+        worktreeId: managedWorktreeId,
+        worktreePath: unregisteredPath,
+        branch: "backlogsmith/package",
+        repositoryHead: "abc123",
+      }),
+    ).rejects.toThrow("directory remains");
+    expect(unregisteredCalls).not.toContain("branch -D backlogsmith/package");
+    expect(store.getWorktree(managedWorktreeId)?.state).toBe("missing");
+    await rm(unregisteredPath, { recursive: true, force: true });
     store.close();
   });
 
