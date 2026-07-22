@@ -305,8 +305,10 @@ function createService(
   let discardCalls = 0;
   let cleanupCalls = 0;
   let hasReviewableChanges = true;
+  let hasReviewableChangesImplementation: (() => Promise<boolean>) | null = null;
   let hasUnresolvedConflicts = false;
   let reviewFingerprint = "review-fingerprint";
+  let reviewFingerprintImplementation: (() => Promise<string>) | null = null;
   let prepareMergeResult: Awaited<ReturnType<DispatchWorktreeManager["prepareMerge"]>> = {
     status: "ready",
     detail: "Ready to merge",
@@ -375,7 +377,9 @@ function createService(
     },
     evaluate: async () => ({ status: "ready", detail: "Ready to merge" }),
     prepareMerge: async () => prepareMergeResult,
-    hasReviewableChanges: async () => hasReviewableChanges,
+    hasReviewableChanges: async () => hasReviewableChangesImplementation
+      ? await hasReviewableChangesImplementation()
+      : hasReviewableChanges,
     hasUnresolvedConflicts: async () => hasUnresolvedConflicts,
     stageResolvedConflicts: async () => {
       stageResolvedConflictsCalls += 1;
@@ -393,7 +397,9 @@ function createService(
       finalizeCalls += 1;
       return finalizeResult;
     },
-    reviewFingerprint: async () => reviewFingerprint,
+    reviewFingerprint: async () => reviewFingerprintImplementation
+      ? await reviewFingerprintImplementation()
+      : reviewFingerprint,
     merge: async (dispatch) => {
       mergeCalls += 1;
       return await mergeImplementation(dispatch);
@@ -418,6 +424,11 @@ function createService(
     setHasReviewableChanges: (value: boolean) => {
       hasReviewableChanges = value;
     },
+    setHasReviewableChangesImplementation: (
+      implementation: () => Promise<boolean>,
+    ) => {
+      hasReviewableChangesImplementation = implementation;
+    },
     setHasUnresolvedConflicts: (value: boolean) => {
       hasUnresolvedConflicts = value;
     },
@@ -428,6 +439,11 @@ function createService(
     },
     setReviewFingerprint: (value: string) => {
       reviewFingerprint = value;
+    },
+    setReviewFingerprintImplementation: (
+      implementation: () => Promise<string>,
+    ) => {
+      reviewFingerprintImplementation = implementation;
     },
     setCleanupImplementation: (
       implementation: (dispatch: DispatchRecord) => Promise<void>,
@@ -1512,6 +1528,77 @@ describe("DispatchService", () => {
     store.close();
   });
 
+  test("preserves feedback queued while completion evidence is being inspected", async () => {
+    let finishInitial!: (response: DispatchCompletion) => void;
+    const initialCompletion = new Promise<DispatchCompletion>((resolve) => {
+      finishInitial = resolve;
+    });
+    let inspectionStarted!: () => void;
+    const inspectionStartedPromise = new Promise<void>((resolve) => {
+      inspectionStarted = resolve;
+    });
+    let releaseInspection!: () => void;
+    const inspectionGate = new Promise<void>((resolve) => {
+      releaseInspection = resolve;
+    });
+    let revisionFeedback: string[] = [];
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: initialCompletion,
+      }),
+      revise: async ({ feedback }) => {
+        revisionFeedback = feedback.map((item) => item.content);
+        return {
+          threadId: "thread-1",
+          turnId: "turn-2",
+          model: "test-model",
+          completion: Promise.resolve(succeeded("Applied feedback queued during inspection.")),
+        };
+      },
+    };
+    const {
+      service,
+      store,
+      setHasReviewableChangesImplementation,
+    } = createService(executor);
+    setHasReviewableChangesImplementation(async () => {
+      inspectionStarted();
+      await inspectionGate;
+      return true;
+    });
+
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
+    finishInitial(succeeded("Finished the initial turn."));
+    await inspectionStartedPromise;
+    await service.requestChanges({
+      dispatchId: firstDispatchId,
+      content: "Preserve feedback written during Git inspection.",
+    });
+    const revised = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const dispatch = store.getDispatch(firstDispatchId);
+        if (dispatch?.revisionNumber === 2 && dispatch.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    releaseInspection();
+
+    expect(await Promise.race([
+      revised.then(() => true),
+      Bun.sleep(500).then(() => false),
+    ])).toBe(true);
+    expect(revisionFeedback).toEqual([
+      "Preserve feedback written during Git inspection.",
+    ]);
+    store.close();
+  });
+
   test("waits for an active review before applying queued package feedback", async () => {
     let finishFirstReview!: (response: DispatchReviewCompletion) => void;
     const firstReview = new Promise<DispatchReviewCompletion>((resolve) => {
@@ -1622,6 +1709,135 @@ describe("DispatchService", () => {
       pendingFeedback: [],
       review: { status: "completed", recommendation: "approve" },
     });
+    store.close();
+  });
+
+  test("preserves feedback queued while the completed review fingerprint is read", async () => {
+    let finishFirstReview!: (response: DispatchReviewCompletion) => void;
+    const firstReview = new Promise<DispatchReviewCompletion>((resolve) => {
+      finishFirstReview = resolve;
+    });
+    let reviewCalls = 0;
+    const reviewResult: DispatchReviewCompletion = {
+      summary: "Every criterion is verified.",
+      recommendation: "approve",
+      criteria: [{
+        criterionId: "0:0",
+        verdict: "passed",
+        evidence: ["Focused tests passed"],
+        gap: null,
+        gapKind: null,
+      }],
+      changedFiles: ["src/recovery.ts"],
+      validation: ["Focused tests passed"],
+      gaps: [],
+      risks: [],
+    };
+    const reviewer: DispatchReviewer = {
+      beginShutdown: () => undefined,
+      start: async ({ dispatch }) => {
+        reviewCalls += 1;
+        return {
+          threadId: `review-thread-${reviewCalls}`,
+          model: "review-model",
+          completion: reviewCalls === 1
+            ? firstReview
+            : Promise.resolve({
+                ...reviewResult,
+                criteria: dispatchCriterionDefinitions(dispatch).map((criterion) => ({
+                  criterionId: criterion.criterionId,
+                  verdict: "passed" as const,
+                  evidence: ["Focused tests passed"],
+                  gap: null,
+                  gapKind: null,
+                })),
+              }),
+        };
+      },
+    };
+    let revisionFeedback: string[] = [];
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async () => ({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        model: "test-model",
+        completion: Promise.resolve(succeeded("Implemented the initial package.")),
+      }),
+      revise: async ({ feedback }) => {
+        revisionFeedback = feedback.map((item) => item.content);
+        return {
+          threadId: "thread-1",
+          turnId: "turn-2",
+          model: "test-model",
+          completion: Promise.resolve(succeeded("Applied review feedback.")),
+        };
+      },
+    };
+    const {
+      service,
+      store,
+      setReviewFingerprintImplementation,
+    } = createService(
+      executor,
+      context,
+      null,
+      { status: "ready", detail: "Ready to merge" },
+      plan,
+      reviewer,
+    );
+    let fingerprintCalls = 0;
+    let finalFingerprintStarted!: () => void;
+    const finalFingerprintStartedPromise = new Promise<void>((resolve) => {
+      finalFingerprintStarted = resolve;
+    });
+    let releaseFinalFingerprint!: () => void;
+    const finalFingerprintGate = new Promise<void>((resolve) => {
+      releaseFinalFingerprint = resolve;
+    });
+    setReviewFingerprintImplementation(async () => {
+      fingerprintCalls += 1;
+      if (fingerprintCalls === 2) {
+        finalFingerprintStarted();
+        await finalFingerprintGate;
+      }
+      return "review-fingerprint";
+    });
+    const reviewRunning = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "running") {
+          resolve();
+        }
+      });
+    });
+
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
+    await reviewRunning;
+    finishFirstReview(reviewResult);
+    await finalFingerprintStartedPromise;
+    await service.requestChanges({
+      dispatchId: firstDispatchId,
+      content: "Preserve feedback written during review finalization.",
+    });
+    const revisedReview = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        const dispatch = store.getDispatch(firstDispatchId);
+        if (dispatch?.revisionNumber === 2 && dispatch.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    releaseFinalFingerprint();
+
+    expect(await Promise.race([
+      revisedReview.then(() => true),
+      Bun.sleep(500).then(() => false),
+    ])).toBe(true);
+    expect(revisionFeedback).toEqual([
+      "Preserve feedback written during review finalization.",
+    ]);
+    expect(reviewCalls).toBe(2);
     store.close();
   });
 
@@ -2232,6 +2448,65 @@ describe("DispatchService", () => {
       error: null,
     });
     expect(service.isActive()).toBeFalse();
+    store.close();
+  });
+
+  test("preserves activity received while a cancellation request fails", async () => {
+    let finish!: (response: DispatchCompletion) => void;
+    const completion = new Promise<DispatchCompletion>((resolve) => {
+      finish = resolve;
+    });
+    let rejectCancellation!: (error: Error) => void;
+    const cancellation = new Promise<void>((_resolve, reject) => {
+      rejectCancellation = reject;
+    });
+    let reportActivity!: DispatchExecutorInput["onActivity"];
+    const executor: DispatchExecutor = {
+      providerId: "test-agent",
+      beginShutdown: () => undefined,
+      start: async (input) => {
+        reportActivity = input.onActivity;
+        return {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          model: "test-model",
+          completion,
+        };
+      },
+      cancel: async () => await cancellation,
+    };
+    const { service, store } = createService(executor);
+    await service.start(registered, { ...DISPATCH_SELECTION, planId, packageId: "recovery" });
+
+    const stopping = service.cancel({ dispatchId: firstDispatchId });
+    reportActivity({
+      at: "2026-07-15T15:01:00.000Z",
+      detail: "Still shutting down",
+      id: "turn-1:shutdown",
+      kind: "command",
+      status: "running",
+      title: "Stopping command",
+    });
+    rejectCancellation(new Error("interrupt request failed"));
+    await expect(stopping).rejects.toThrow("interrupt request failed");
+    expect(store.getDispatch(firstDispatchId)).toMatchObject({
+      status: "running",
+      activity: [{
+        id: "turn-1:shutdown",
+        title: "Stopping command",
+        detail: "Still shutting down",
+      }],
+    });
+
+    const reviewed = new Promise<void>((resolve) => {
+      service.setListener(() => {
+        if (store.getDispatch(firstDispatchId)?.review?.status === "completed") {
+          resolve();
+        }
+      });
+    });
+    finish(succeeded());
+    await reviewed;
     store.close();
   });
 

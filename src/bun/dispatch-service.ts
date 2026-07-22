@@ -534,12 +534,12 @@ export class DispatchService {
       await this.executor.cancel(active.threadId, active.turnId);
     } catch (error) {
       const latest = this.store.getDispatch(dispatchId);
-      if (latest && latest.status !== "cancelling") {
+      if (!latest || latest.status !== "cancelling") {
         return;
       }
       const detail = `Cancellation request failed: ${errorMessage(error).slice(0, 2_000)}`;
       const running = transition(
-        cancelling,
+        latest,
         "running",
         this.now().toISOString(),
         "backlogsmith",
@@ -1411,7 +1411,7 @@ export class DispatchService {
       const response = await completion;
       if (!this.shuttingDown) {
         let current = this.currentDispatch(dispatch);
-        const wasCancelled = current.status === "cancelling";
+        let wasCancelled = current.status === "cancelling";
         let preparationProblem: { code: string; message: string } | null = null;
         if (!wasCancelled && response.outcome === "succeeded") {
           if (current.revisionContext.kind === "conflict-resolution") {
@@ -1427,8 +1427,10 @@ export class DispatchService {
                   `BacklogSmith could not stage the resolved conflicts: ${errorMessage(error)}`,
               };
             }
+            current = this.currentDispatch(current);
+            wasCancelled = current.status === "cancelling";
           }
-          if (!preparationProblem) {
+          if (!preparationProblem && !wasCancelled) {
             try {
               const removed = await this.worktrees.discardGeneratedArtifacts(current);
               if (removed.length > 0) {
@@ -1440,7 +1442,6 @@ export class DispatchService {
                   status: "completed",
                   title: "Discarded generated agent metadata",
                 });
-                current = this.currentDispatch(current);
               }
             } catch (error) {
               preparationProblem = {
@@ -1449,26 +1450,36 @@ export class DispatchService {
                   `BacklogSmith could not discard generated agent metadata: ${errorMessage(error)}`,
               };
             }
+            current = this.currentDispatch(current);
+            wasCancelled = current.status === "cancelling";
           }
         }
+        let unresolvedConflicts = false;
+        if (!preparationProblem && !wasCancelled && response.outcome === "succeeded") {
+          unresolvedConflicts = await this.worktrees.hasUnresolvedConflicts(current);
+          current = this.currentDispatch(current);
+          wasCancelled = current.status === "cancelling";
+        }
+        let noReviewableChanges = false;
+        if (!preparationProblem && !wasCancelled && response.outcome === "succeeded") {
+          noReviewableChanges = !await this.worktrees.hasReviewableChanges(current);
+          current = this.currentDispatch(current);
+          wasCancelled = current.status === "cancelling";
+        }
         const normalized = normalizeTaskResults(current.items, response);
-        const unresolvedConflicts = !preparationProblem && !wasCancelled &&
-          response.outcome === "succeeded" &&
-          await this.worktrees.hasUnresolvedConflicts(current);
-        const noReviewableChanges = !preparationProblem && !wasCancelled &&
-          response.outcome === "succeeded" &&
-          !await this.worktrees.hasReviewableChanges(current);
-        const completionEvidenceProblem = preparationProblem ?? (unresolvedConflicts
-          ? {
-              code: "unresolved_conflicts",
-              message: "Codex reported success but Git still has unresolved merge conflicts",
-            }
-          : noReviewableChanges
+        const completionEvidenceProblem = wasCancelled
+          ? null
+          : preparationProblem ?? (unresolvedConflicts
             ? {
-                code: "no_reviewable_changes",
-                message: "Codex reported success but the package worktree has no changes",
+                code: "unresolved_conflicts",
+                message: "Codex reported success but Git still has unresolved merge conflicts",
               }
-            : normalized.problem);
+            : noReviewableChanges
+              ? {
+                  code: "no_reviewable_changes",
+                  message: "Codex reported success but the package worktree has no changes",
+                }
+              : normalized.problem);
         const effectiveOutcome = completionEvidenceProblem
           ? "failed"
           : response.outcome;
@@ -2133,8 +2144,12 @@ export class DispatchService {
       if (this.shuttingDown) {
         return;
       }
-      const current = this.store.getDispatch(dispatch.id) ?? dispatch;
-      const finalFingerprint = await this.worktrees.reviewFingerprint(current);
+      const fingerprintInput = this.store.getDispatch(dispatch.id) ?? dispatch;
+      const finalFingerprint = await this.worktrees.reviewFingerprint(fingerprintInput);
+      if (this.shuttingDown) {
+        return;
+      }
+      const current = this.store.getDispatch(dispatch.id) ?? fingerprintInput;
       if (finalFingerprint !== initialFingerprint) {
         throw new Error(
           "The managed worktree changed while it was being reviewed; run the review again",
