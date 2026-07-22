@@ -434,6 +434,17 @@ describe("CodexAppServerClient", () => {
     ]);
   });
 
+  test("rejects a repeated workspace history cursor", async () => {
+    client = new CodexAppServerClient(() => [
+      process.execPath,
+      fixture,
+      "--repeat-thread-cursor",
+    ]);
+    await expect(client.listWorkspaceHistory("fake-codex")).rejects.toThrow(
+      "invalid workspace history cursor",
+    );
+  });
+
   test("refuses API-billed authentication for planning", async () => {
     client = new CodexAppServerClient(() => [process.execPath, fixture, "--api-key"]);
     await expect(

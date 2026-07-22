@@ -15,6 +15,7 @@ const delayedInitialize = process.argv.includes("--delayed-initialize");
 const completionOnTerminate = process.argv.includes("--completion-on-terminate");
 const delayedWorkspaceStart = process.argv.includes("--delayed-workspace-start");
 const rejectRepeatedModelList = process.argv.includes("--reject-repeated-model-list");
+const repeatThreadCursor = process.argv.includes("--repeat-thread-cursor");
 const unconfirmedWorkspaceStart = process.argv.includes(
   "--unconfirmed-workspace-start",
 );
@@ -160,7 +161,11 @@ function handle(value: unknown): void {
                 recencyAt: 35,
                 gitInfo: { originUrl: "git@example.com:repo-one.git" },
               }],
-        nextCursor: params.archived || params.cursor ? null : "next-page",
+        nextCursor: repeatThreadCursor
+          ? "repeat-page"
+          : params.archived || params.cursor
+            ? null
+            : "next-page",
       },
     });
     return;

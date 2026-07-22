@@ -187,6 +187,7 @@ export class CodexTurnStartUncertainError extends Error {
 const CHATGPT_MAC_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex";
 const BACKLOGSMITH_ANALYSIS_MODEL = "gpt-5.3-codex-spark";
 const MAX_MODEL_LIST_PAGES = 20;
+const MAX_THREAD_LIST_PAGES = 100;
 const PLANNING_TURN_TIMEOUT_MS = 180_000;
 const PRESENTATION_TURN_TIMEOUT_MS = 180_000;
 const REVIEW_TURN_TIMEOUT_MS = 10 * 60_000;
@@ -409,8 +410,10 @@ export class CodexAppServerClient {
     const client = this.requireClient();
     const byPath = new Map<string, CodexWorkspaceHistoryItem>();
     for (const archived of [false, true]) {
+      const seenCursors = new Set<string>();
       let cursor: string | null = null;
-      do {
+      let completed = false;
+      for (let pageNumber = 0; pageNumber < MAX_THREAD_LIST_PAGES; pageNumber += 1) {
         const page: ThreadListPage = await client.request<ThreadListPage>("thread/list", {
           archived,
           cursor,
@@ -420,6 +423,9 @@ export class CodexAppServerClient {
           sourceKinds: ["cli", "vscode", "exec", "appServer", "unknown"],
           useStateDbOnly: true,
         });
+        if (!page || !Array.isArray(page.data)) {
+          throw new Error("Codex returned invalid workspace history");
+        }
         for (const value of page.data) {
           if (!isRecord(value) || typeof value.cwd !== "string" || value.cwd.length === 0) {
             continue;
@@ -443,8 +449,23 @@ export class CodexAppServerClient {
             byPath.set(item.cwd, item);
           }
         }
+        if (page.nextCursor === null) {
+          completed = true;
+          break;
+        }
+        if (
+          typeof page.nextCursor !== "string" ||
+          !page.nextCursor ||
+          seenCursors.has(page.nextCursor)
+        ) {
+          throw new Error("Codex returned an invalid workspace history cursor");
+        }
+        seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;
-      } while (cursor);
+      }
+      if (!completed) {
+        throw new Error("Codex returned too many workspace history pages");
+      }
     }
     return [...byPath.values()].sort((left, right) => right.updatedAt - left.updatedAt);
   }
