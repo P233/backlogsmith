@@ -672,13 +672,6 @@
   text-transform: uppercase;
 }
 
-.bs-review-criterion__expectation {
-  margin: 8px 0 0;
-  color: var(--bs-text);
-  font-size: var(--bs-content-font-small);
-  line-height: 1.55;
-}
-
 .bs-review-criterion__details {
   margin-top: 10px;
   padding-top: 9px;

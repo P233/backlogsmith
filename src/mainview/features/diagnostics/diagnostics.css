@@ -1,5 +1,8 @@
 .bs-diagnostics__actions {
+  display: flex;
   align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
 }
 
 .bs-diagnostics__actions p {
