@@ -1,22 +1,16 @@
 import {
-  AlertCircleIcon,
   ArrowLeft01Icon,
   BubbleChatIcon,
-  CancelCircleIcon,
-  CheckmarkCircle02Icon,
-  CircleDotIcon,
   CodeIcon,
   GitMergeIcon,
   RefreshIcon,
   SearchList01Icon,
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { deriveDispatchRecovery, effectiveReviewCriterionVerdict } from "../../../shared/contracts";
 import type {
   DispatchRecord,
-  DispatchReviewCriterion,
-  ReviewCriterionVerdict,
   ReviewRecommendation,
 } from "../../../shared/contracts";
 import { AppIcon } from "../../shared/ui";
@@ -24,13 +18,15 @@ import {
   getDispatchTaskProgress,
   isDispatchRevisionRetryable,
 } from "./package-view-model";
-
-const verdictLabels: Record<ReviewCriterionVerdict, string> = {
-  passed: "Passed",
-  partial: "Partial",
-  failed: "Failed",
-  not_verified: "Not verified",
-};
+import {
+  ReviewCriterionCard,
+  type SetCriterionVerification,
+} from "./ReviewCriterionCard";
+import { ReviewList } from "./ReviewList";
+import {
+  buildReviewProjection,
+  type ReviewTaskStatus,
+} from "./review-view-model";
 
 const recommendationLabels: Record<ReviewRecommendation, string> = {
   approve: "Ready for acceptance",
@@ -51,29 +47,7 @@ interface DispatchReviewViewProps {
   onReviewAgain: (dispatch: DispatchRecord) => Promise<void>;
   onResolveConflicts: (dispatch: DispatchRecord) => Promise<void>;
   onRetryRevision: (dispatch: DispatchRecord) => Promise<void>;
-  onSetCriterionVerification: (
-    dispatch: DispatchRecord,
-    criterionId: string,
-    verdict: "passed" | "failed" | null,
-    evidence: string,
-  ) => Promise<boolean>;
-}
-
-type ReviewTaskStatus = "changes_required" | "manual_review" | "passed";
-
-function reviewTaskStatus(criteria: DispatchReviewCriterion[]): ReviewTaskStatus {
-  if (criteria.some((criterion) => {
-    const verdict = effectiveReviewCriterionVerdict(criterion);
-    return verdict === "failed" || verdict === "partial";
-  })) {
-    return "changes_required";
-  }
-  if (criteria.some((criterion) =>
-    effectiveReviewCriterionVerdict(criterion) === "not_verified"
-  )) {
-    return "manual_review";
-  }
-  return "passed";
+  onSetCriterionVerification: SetCriterionVerification;
 }
 
 const taskStatusLabels: Record<ReviewTaskStatus, string> = {
@@ -81,223 +55,6 @@ const taskStatusLabels: Record<ReviewTaskStatus, string> = {
   manual_review: "Manual check required",
   passed: "Verified",
 };
-
-function ReviewList({
-  empty,
-  items,
-}: {
-  empty: string;
-  items: string[];
-}) {
-  return items.length > 0
-    ? <ul>{items.map((item, index) => <li key={`${index}:${item}`}>{item}</li>)}</ul>
-    : <p>{empty}</p>;
-}
-
-function CriterionEvidence({
-  evidence,
-  gap,
-  gapKind,
-  resolved,
-}: {
-  evidence: string[];
-  gap: string | null;
-  gapKind: DispatchReviewCriterion["gapKind"];
-  resolved: boolean;
-}) {
-  return (
-    <>
-      <div className="bs-review-criterion__evidence">
-        <strong>Evidence</strong>
-        <ReviewList
-          empty="No direct evidence was available."
-          items={evidence}
-        />
-      </div>
-      {gap ? (
-        <div
-          className="bs-review-criterion__gap"
-          data-gap-kind={gapKind}
-          data-resolved={resolved}
-        >
-          <strong>
-            {resolved
-              ? "Original reviewer note"
-              : gapKind === "verification"
-                ? "Verification needed"
-                : "Implementation gap"}
-          </strong>
-          <p>{gap}</p>
-        </div>
-      ) : null}
-    </>
-  );
-}
-
-function CriterionCard({
-  busy,
-  criterion,
-  dispatch,
-  editable,
-  index,
-  onSetVerification,
-}: {
-  busy: boolean;
-  criterion: DispatchReviewCriterion;
-  dispatch: DispatchRecord;
-  editable: boolean;
-  index: number;
-  onSetVerification: DispatchReviewViewProps["onSetCriterionVerification"];
-}) {
-  const [manualEvidence, setManualEvidence] = useState(
-    criterion.manualVerification?.evidence ?? "",
-  );
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const effectiveVerdict = effectiveReviewCriterionVerdict(criterion);
-  const canVerifyManually = criterion.gapKind === "verification";
-
-  useEffect(() => {
-    setManualEvidence(criterion.manualVerification?.evidence ?? "");
-    setFeedback(null);
-  }, [criterion.manualVerification]);
-
-  async function saveManualVerification(verdict: "passed" | "failed") {
-    const evidence = manualEvidence.trim();
-    if (!evidence) {
-      setFeedback("Describe what you checked and observed.");
-      return;
-    }
-    setFeedback(null);
-    setFeedback(
-      await onSetVerification(dispatch, criterion.criterionId, verdict, evidence)
-        ? "Manual verification saved."
-        : "Manual verification could not be saved.",
-    );
-  }
-
-  async function clearManualVerification() {
-    setFeedback(null);
-    if (await onSetVerification(dispatch, criterion.criterionId, null, "")) {
-      setManualEvidence("");
-      setFeedback("Manual verification cleared.");
-    } else {
-      setFeedback("Manual verification could not be cleared.");
-    }
-  }
-
-  return (
-    <article className="bs-review-criterion" data-verdict={effectiveVerdict}>
-      <div className="bs-review-criterion__marker" aria-hidden="true">
-        <AppIcon
-          icon={effectiveVerdict === "passed" ? CheckmarkCircle02Icon : CircleDotIcon}
-          size={15}
-        />
-      </div>
-      <div className="bs-review-criterion__body">
-        <div className="bs-review-criterion__heading">
-          <div>
-            <span>Criterion {index + 1}</span>
-            <strong>{criterion.criterion}</strong>
-          </div>
-          <span>
-            {criterion.manualVerification ? "Manual · " : ""}
-            {verdictLabels[effectiveVerdict]}
-          </span>
-        </div>
-        {criterion.verdict === "passed" && !criterion.manualVerification ? (
-          <details className="bs-review-criterion__details">
-            <summary>Evidence</summary>
-            <CriterionEvidence
-              evidence={criterion.evidence}
-              gap={criterion.gap}
-              gapKind={criterion.gapKind}
-              resolved={criterion.manualVerification !== null}
-            />
-          </details>
-        ) : (
-          <div className="bs-review-criterion__attention">
-            <CriterionEvidence
-              evidence={criterion.evidence}
-              gap={criterion.gap}
-              gapKind={criterion.gapKind}
-              resolved={criterion.manualVerification !== null}
-            />
-          </div>
-        )}
-        {criterion.manualVerification ? (
-          <div
-            className="bs-review-criterion__manual-result"
-            data-verdict={criterion.manualVerification.verdict}
-          >
-            <strong>Manual verification</strong>
-            <p>{criterion.manualVerification.evidence}</p>
-            <time dateTime={criterion.manualVerification.verifiedAt}>
-              {new Date(criterion.manualVerification.verifiedAt).toLocaleString()}
-            </time>
-          </div>
-        ) : null}
-        {canVerifyManually && editable ? (
-          <details className="bs-review-criterion__manual">
-            <summary>
-              {criterion.manualVerification
-                ? "Update manual verification"
-                : "Record manual verification"}
-            </summary>
-            <div>
-              <label htmlFor={`manual-verification-${criterion.criterionId}`}>
-                What did you check?
-              </label>
-              <textarea
-                id={`manual-verification-${criterion.criterionId}`}
-                value={manualEvidence}
-                disabled={busy}
-                maxLength={2_000}
-                rows={3}
-                placeholder="Describe the runtime, visual, or interaction check and what you observed…"
-                onChange={(event) => {
-                  setManualEvidence(event.target.value);
-                  setFeedback(null);
-                }}
-              />
-              <div className="bs-review-criterion__manual-actions">
-                {criterion.manualVerification ? (
-                  <button
-                    className="bs-button bs-button--ghost"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void clearManualVerification()}
-                  >
-                    <AppIcon icon={CancelCircleIcon} />
-                    Clear
-                  </button>
-                ) : null}
-                <button
-                  className="bs-button bs-button--secondary"
-                  type="button"
-                  disabled={busy || !manualEvidence.trim()}
-                  onClick={() => void saveManualVerification("failed")}
-                >
-                  <AppIcon icon={AlertCircleIcon} />
-                  Mark failed
-                </button>
-                <button
-                  className="bs-button bs-button--primary"
-                  type="button"
-                  disabled={busy || !manualEvidence.trim()}
-                  onClick={() => void saveManualVerification("passed")}
-                >
-                  <AppIcon icon={CheckmarkCircle02Icon} />
-                  Confirm passed
-                </button>
-              </div>
-              {feedback ? <p role="status">{feedback}</p> : null}
-            </div>
-          </details>
-        ) : null}
-      </div>
-    </article>
-  );
-}
 
 export function DispatchReviewView({
   busyAction,
@@ -316,37 +73,16 @@ export function DispatchReviewView({
 }: DispatchReviewViewProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const review = dispatch.review;
-  const counts = useMemo(() => {
-    const initial = {
-      failed: 0,
-      not_verified: 0,
-      partial: 0,
-      passed: 0,
-      total: review?.criteria.length ?? 0,
-    };
-    for (const criterion of review?.criteria ?? []) {
-      initial[effectiveReviewCriterionVerdict(criterion)] += 1;
-    }
-    return initial;
-  }, [review?.criteria]);
-  const taskGroups = useMemo(() => dispatch.items.map((item) => {
-    const criteria = review?.criteria.filter((criterion) =>
-      criterion.source === "package" &&
-      criterion.planItemIndex === item.planItemIndex
-    ) ?? [];
-    return {
-      criteria,
-      item,
-      status: reviewTaskStatus(criteria),
-    };
-  }), [dispatch.items, review?.criteria]);
-  const revisionCriteria = useMemo(
-    () => review?.criteria.filter((criterion) => criterion.source === "revision") ?? [],
-    [review?.criteria],
+  const {
+    counts,
+    revisionCriteria,
+    revisionStatus,
+    taskGroups,
+    verifiedTaskCount,
+  } = useMemo(
+    () => buildReviewProjection(dispatch.items, review?.criteria ?? []),
+    [dispatch.items, review?.criteria],
   );
-  const verifiedTaskCount = taskGroups.filter((group) =>
-    group.criteria.length > 0 && group.status === "passed"
-  ).length;
   const isBusy = busyAction !== null;
   const reviewBusy = busyAction === `review:${dispatch.id}` ||
     review?.status === "running";
@@ -772,7 +508,7 @@ export function DispatchReviewView({
                   <ol>
                     {group.criteria.map((criterion, criterionIndex) => (
                       <li key={criterion.criterionId}>
-                        <CriterionCard
+                        <ReviewCriterionCard
                           busy={isBusy}
                           criterion={criterion}
                           dispatch={dispatch}
@@ -790,7 +526,7 @@ export function DispatchReviewView({
               <li>
                 <section
                   className="bs-review-task"
-                  data-status={reviewTaskStatus(revisionCriteria)}
+                  data-status={revisionStatus}
                 >
                   <header>
                     <span>R</span>
@@ -799,12 +535,12 @@ export function DispatchReviewView({
                       <strong>Requested changes</strong>
                       <p>{revisionCriteria.length} additional criteria</p>
                     </div>
-                    <span>{taskStatusLabels[reviewTaskStatus(revisionCriteria)]}</span>
+                    <span>{taskStatusLabels[revisionStatus]}</span>
                   </header>
                   <ol>
                     {revisionCriteria.map((criterion, criterionIndex) => (
                       <li key={criterion.criterionId}>
-                        <CriterionCard
+                        <ReviewCriterionCard
                           busy={isBusy}
                           criterion={criterion}
                           dispatch={dispatch}

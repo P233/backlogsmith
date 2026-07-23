@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { ApplicationSnapshot, ValidationSnapshot } from "../../shared/contracts";
 import { desktopApi } from "../rpc";
-import { errorMessage } from "../shared";
+import { startApplicationLifecycle } from "./application-lifecycle";
 
 interface ApplicationLifecycleOptions {
   refreshProjects(): Promise<void>;
@@ -19,25 +19,17 @@ export function useApplicationLifecycle({
   const initialRequestStartedRef = useRef(false);
 
   useEffect(() => {
-    const unsubscribeValidation = desktopApi.subscribeValidation(setValidation);
-    const unsubscribeApplication = desktopApi.subscribeApplication(setApplication);
-    if (!initialRequestStartedRef.current) {
+    const loadInitialState = !initialRequestStartedRef.current;
+    if (loadInitialState) {
       initialRequestStartedRef.current = true;
-      void desktopApi.getStatus().then(setValidation).catch((cause: unknown) => {
-        setError(errorMessage(cause));
-      });
-      void desktopApi.getApplicationState()
-        .then((snapshot) => {
-          setApplication(snapshot);
-          return refreshProjects();
-        })
-        .catch((cause: unknown) => {
-          setError(errorMessage(cause));
-        });
     }
-    return () => {
-      unsubscribeValidation();
-      unsubscribeApplication();
-    };
+    return startApplicationLifecycle({
+      api: desktopApi,
+      loadInitialState,
+      refreshProjects,
+      setApplication,
+      setError,
+      setValidation,
+    });
   }, [refreshProjects, setApplication, setError, setValidation]);
 }
