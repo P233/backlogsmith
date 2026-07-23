@@ -4,11 +4,12 @@ import {
   Task01Icon,
 } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  ApplicationSnapshot,
-  DispatchRecord,
-  ValidationSnapshot,
-  WorkPackage,
+import {
+  type ApplicationSnapshot,
+  type DispatchRecord,
+  isDispatchRetryable,
+  type ValidationSnapshot,
+  type WorkPackage,
 } from "../../shared/contracts";
 import { AppIcon, ConfirmationDialog, useConfirmation } from "../shared/ui";
 import type { WorkspacePanelState } from "../shared";
@@ -182,7 +183,7 @@ function App() {
     models: executionModels,
     reload: reloadExecutionModels,
   } = useExecutionModels();
-  const { createTask } = useInboxActions({
+  const { createTask, deleteTask, setTaskStatus, updateTask } = useInboxActions({
     applyApplication: setApplication,
     selectedRepositoryId,
     setBusyAction,
@@ -293,6 +294,9 @@ function App() {
   const busyPlanItemId = busyAction?.startsWith("plan-item:")
     ? busyAction.slice("plan-item:".length)
     : null;
+  const busyTaskId = busyAction?.startsWith("task-")
+    ? busyAction.slice(busyAction.indexOf(":") + 1)
+    : null;
   const busyOpenDispatchId = busyAction?.startsWith("open-codex:")
     ? busyAction.slice("open-codex:".length)
     : null;
@@ -401,6 +405,29 @@ function App() {
     });
     return map;
   }, [currentPlan]);
+
+  const lockedTaskIds = useMemo(() => {
+    const locked = new Set<string>();
+    if (!currentPlan) {
+      return locked;
+    }
+    const lockedPackages = new Set(
+      visibleDispatches
+        .filter(
+          (dispatch) =>
+            dispatch.mergedAt === null && !isDispatchRetryable(dispatch),
+        )
+        .map((dispatch) => dispatch.packageLogicalId),
+    );
+    for (const workPackage of currentPlan.packages) {
+      if (lockedPackages.has(workPackage.logicalId)) {
+        for (const taskId of workPackage.sourceTaskIds) {
+          locked.add(taskId);
+        }
+      }
+    }
+    return locked;
+  }, [currentPlan, visibleDispatches]);
 
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     if (!workspace) {
@@ -710,7 +737,12 @@ function App() {
 
           {workspacePanel?.kind === "history" ? (
             <HistorySidebar
+              busyTaskId={busyTaskId}
+              lockedTaskIds={lockedTaskIds}
               onClose={closeWorkspacePanel}
+              onDelete={deleteTask}
+              onSetStatus={setTaskStatus}
+              onUpdate={updateTask}
               placements={taskPlacements}
               tasks={workspace?.tasks ?? []}
             />

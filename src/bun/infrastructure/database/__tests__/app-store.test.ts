@@ -112,6 +112,50 @@ describe("AppStore", () => {
     store.close();
   });
 
+  test("edits, restatuses, and deletes tasks scoped to the owning repository", () => {
+    const store = new AppStore(":memory:");
+    store.saveProject(project());
+    const first = task();
+    const second = task({
+      id: "14e97740-dfd3-44ad-8a21-4f518af5b9b0",
+      content: "Second raw task.",
+      createdAt: "2026-07-15T13:00:00.000Z",
+      updatedAt: "2026-07-15T13:00:00.000Z",
+    });
+    store.createTask(first, "/repo");
+    store.createTask(second, "/repo");
+    const otherRepositoryId = "23d50ed5-c0bd-4245-9b6f-e3658d6290db";
+
+    expect(
+      store.updateTask(first.id, otherRepositoryId, "hijacked", "2026-07-15T14:00:00.000Z"),
+    ).toBeFalse();
+    expect(
+      store.updateTask(first.id, repositoryId, "Revised first task.", "2026-07-15T14:00:00.000Z"),
+    ).toBeTrue();
+    expect(store.listTasks(repositoryId).find((entry) => entry.id === first.id)).toEqual({
+      ...first,
+      content: "Revised first task.",
+      updatedAt: "2026-07-15T14:00:00.000Z",
+    });
+
+    expect(
+      store.setTaskStatus(second.id, otherRepositoryId, "done", "2026-07-15T15:00:00.000Z"),
+    ).toBeFalse();
+    expect(
+      store.setTaskStatus(second.id, repositoryId, "done", "2026-07-15T15:00:00.000Z"),
+    ).toBeTrue();
+    expect(
+      store.listTasks(repositoryId).find((entry) => entry.id === second.id)?.status,
+    ).toBe("done");
+
+    expect(store.deleteTask(first.id, otherRepositoryId)).toBeFalse();
+    expect(store.deleteTask(first.id, repositoryId)).toBeTrue();
+    expect(store.listTasks(repositoryId).map(({ id }) => id)).toEqual([second.id]);
+    expect(store.deleteTask(first.id, repositoryId)).toBeFalse();
+
+    store.close();
+  });
+
   test("persists worktree-scoped dispatch state and recovers unfinished runs", () => {
     const store = new AppStore(":memory:");
     store.saveProject(project());

@@ -3,6 +3,7 @@ import type {
   ApplicationSnapshot,
   ConfirmationRequest,
   ExecutionModelOption,
+  TaskStatus,
   ValidationSnapshot,
 } from "../../shared/contracts";
 import type { BacklogSmithRPC } from "../../shared/rpc/index";
@@ -51,6 +52,11 @@ export const desktopApi = {
   openProject: (path: string) => requests().openProject({ path }),
   selectWorktree: (worktreeId: string) => requests().selectWorktree({ worktreeId }),
   createTask: (content: string) => requests().createTask({ content }),
+  updateTask: (taskId: string, content: string) =>
+    requests().updateTask({ taskId, content }),
+  setTaskStatus: (taskId: string, status: TaskStatus) =>
+    requests().setTaskStatus({ taskId, status }),
+  deleteTask: (taskId: string) => requests().deleteTask({ taskId }),
   replan: () => requests().replan({}),
   updatePlanItem: (params: {
     acceptanceCriteria: string[];

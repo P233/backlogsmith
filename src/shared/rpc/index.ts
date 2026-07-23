@@ -3,6 +3,7 @@ import type {
   ApplicationSnapshot,
   ConfirmationRequest,
   ExecutionModelOption,
+  TaskStatus,
   ValidationSnapshot,
 } from "../contracts";
 
@@ -47,6 +48,18 @@ export type BacklogSmithRPC = {
       };
       createTask: {
         params: { content: string };
+        response: ApplicationSnapshot;
+      };
+      updateTask: {
+        params: { taskId: string; content: string };
+        response: ApplicationSnapshot;
+      };
+      setTaskStatus: {
+        params: { taskId: string; status: TaskStatus };
+        response: ApplicationSnapshot;
+      };
+      deleteTask: {
+        params: { taskId: string };
         response: ApplicationSnapshot;
       };
       replan: {

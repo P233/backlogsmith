@@ -105,6 +105,82 @@
   font-style: italic;
 }
 
+.bs-task__editor {
+  display: grid;
+  gap: 8px;
+  margin: 6px 0 0;
+}
+
+.bs-task__editor textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--bs-border);
+  border-radius: var(--bs-radius);
+  outline: none;
+  color: var(--bs-text);
+  background: var(--bs-surface);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.bs-task__editor textarea:focus-visible {
+  border-color: var(--bs-accent);
+  box-shadow: 0 0 0 3px var(--bs-focus-ring);
+}
+
+.bs-task__editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.bs-task__editor-actions .bs-button {
+  min-height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.bs-task__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 9px;
+}
+
+.bs-task__actions button {
+  padding: 0;
+  border: 0;
+  color: var(--bs-muted);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.bs-task__actions button:hover:not(:disabled) {
+  color: var(--bs-accent);
+}
+
+.bs-task__actions button[data-danger="true"]:hover:not(:disabled) {
+  color: var(--bs-fail);
+}
+
+.bs-task__actions button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.bs-task__actions--confirm > span {
+  margin-right: auto;
+  color: var(--bs-fail);
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .bs-empty {
   display: grid;
   min-height: 280px;

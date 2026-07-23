@@ -269,6 +269,32 @@ export class PlanningService {
     this.listener = null;
   }
 
+  lockedSourceTaskIds(registered: RegisteredProject): ReadonlySet<string> {
+    const currentPlan =
+      this.store.listPlans(registered.selected.worktreeId)[0] ?? null;
+    if (!currentPlan) {
+      return new Set();
+    }
+    const lockedPackageLogicalIds = new Set(
+      this.store
+        .listRepositoryDispatchLifecycle(registered.selected.repositoryId)
+        .filter(
+          (dispatch) =>
+            dispatch.mergedAt === null && !isDispatchRetryable(dispatch),
+        )
+        .map((dispatch) => dispatch.packageLogicalId),
+    );
+    const locked = new Set<string>();
+    for (const workPackage of currentPlan.packages) {
+      if (lockedPackageLogicalIds.has(workPackage.logicalId)) {
+        for (const id of workPackage.sourceTaskIds) {
+          locked.add(id);
+        }
+      }
+    }
+    return locked;
+  }
+
   updatePlanItem(
     registered: RegisteredProject,
     input: PlanItemUpdateInput,

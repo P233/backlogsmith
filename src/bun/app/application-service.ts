@@ -98,6 +98,35 @@ export class ApplicationService {
     return this.getSnapshot();
   }
 
+  async updateTask(input: unknown): Promise<ApplicationSnapshot> {
+    const registered = await this.requireSelection();
+    this.tasks.update(registered, input);
+    this.planning.request(registered);
+    return this.getSnapshot();
+  }
+
+  async setTaskStatus(input: unknown): Promise<ApplicationSnapshot> {
+    const registered = await this.requireSelection();
+    this.tasks.setStatus(
+      registered,
+      input,
+      this.planning.lockedSourceTaskIds(registered),
+    );
+    this.planning.request(registered);
+    return this.getSnapshot();
+  }
+
+  async deleteTask(input: unknown): Promise<ApplicationSnapshot> {
+    const registered = await this.requireSelection();
+    this.tasks.remove(
+      registered,
+      input,
+      this.planning.lockedSourceTaskIds(registered),
+    );
+    this.planning.request(registered);
+    return this.getSnapshot();
+  }
+
   async replan(): Promise<ApplicationSnapshot> {
     this.planning.request(await this.requireSelection());
     return this.getSnapshot();

@@ -409,13 +409,47 @@ export class AppStore implements
     repositoryId: string,
     updatedAt: string,
   ): boolean {
+    return this.setTaskStatus(id, repositoryId, "done", updatedAt);
+  }
+
+  updateTask(
+    id: string,
+    repositoryId: string,
+    content: string,
+    updatedAt: string,
+  ): boolean {
     const result = this.database
       .query(
         `UPDATE tasks
-         SET status = 'done', updated_at = $updatedAt
+         SET content = $content, updated_at = $updatedAt
          WHERE id = $id AND repository_id = $repositoryId`,
       )
-      .run({ id, repositoryId, updatedAt });
+      .run({ id, repositoryId, content, updatedAt });
+    return result.changes === 1;
+  }
+
+  setTaskStatus(
+    id: string,
+    repositoryId: string,
+    status: TaskStatus,
+    updatedAt: string,
+  ): boolean {
+    const result = this.database
+      .query(
+        `UPDATE tasks
+         SET status = $status, updated_at = $updatedAt
+         WHERE id = $id AND repository_id = $repositoryId`,
+      )
+      .run({ id, repositoryId, status, updatedAt });
+    return result.changes === 1;
+  }
+
+  deleteTask(id: string, repositoryId: string): boolean {
+    const result = this.database
+      .query(
+        `DELETE FROM tasks WHERE id = $id AND repository_id = $repositoryId`,
+      )
+      .run({ id, repositoryId });
     return result.changes === 1;
   }
 
