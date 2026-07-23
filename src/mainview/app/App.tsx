@@ -333,6 +333,9 @@ function App() {
     if (!selectedRepositoryId) {
       return;
     }
+    if (selectedReviewDispatchId !== null) {
+      closeReview();
+    }
     panelReturnFocusRef.current = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
@@ -347,7 +350,7 @@ function App() {
             repositoryId: selectedRepositoryId,
           }
     );
-  }, [selectedRepositoryId]);
+  }, [closeReview, selectedRepositoryId, selectedReviewDispatchId]);
 
   const openExplore = useCallback(() => {
     if (!workspace) {
@@ -588,28 +591,14 @@ function App() {
         </header>
 
         <div className="bs-main__workspace" inert={projectNavigationBusy}>
-          <div className="bs-main__content">
+          <div
+            className="bs-main__content"
+            data-review={selectedReviewDispatch !== null}
+          >
             {error ? <div className="bs-error" role="alert">{error}</div> : null}
 
-            {selectedReviewDispatch ? (
-              <DispatchReviewView
-                busyAction={busyAction}
-                dispatch={selectedReviewDispatch}
-                key={selectedReviewDispatch.id}
-                onAccept={acceptAndMergeDispatch}
-                onBack={closeReview}
-                onContinue={continueDispatch}
-                onDiscuss={discussDispatch}
-                onMerge={mergeDispatch}
-                onOpenThread={openCodexTask}
-                onOpenWorktree={openDispatchWorktree}
-                onReviewAgain={reviewDispatch}
-                onResolveConflicts={resolveDispatchConflicts}
-                onRetryRevision={retryDispatchRevision}
-                onSetCriterionVerification={setDispatchCriterionVerification}
-              />
-            ) : (
-              <section className="bs-dashboard" aria-labelledby="dashboard-heading">
+            <div className="bs-main__panes">
+            <section className="bs-dashboard" aria-labelledby="dashboard-heading">
                 <h1 className="bs-visually-hidden" id="dashboard-heading">Dashboard</h1>
                 <InFlightTray
                   busy={isBusy && !projectNavigationBusy}
@@ -695,7 +684,28 @@ function App() {
                   onReview={showReview}
                 />
               </section>
-            )}
+
+            {selectedReviewDispatch ? (
+              <div className="bs-review-column">
+                <DispatchReviewView
+                  busyAction={busyAction}
+                  dispatch={selectedReviewDispatch}
+                  key={selectedReviewDispatch.id}
+                  onAccept={acceptAndMergeDispatch}
+                  onBack={closeReview}
+                  onContinue={continueDispatch}
+                  onDiscuss={discussDispatch}
+                  onMerge={mergeDispatch}
+                  onOpenThread={openCodexTask}
+                  onOpenWorktree={openDispatchWorktree}
+                  onReviewAgain={reviewDispatch}
+                  onResolveConflicts={resolveDispatchConflicts}
+                  onRetryRevision={retryDispatchRevision}
+                  onSetCriterionVerification={setDispatchCriterionVerification}
+                />
+              </div>
+            ) : null}
+            </div>
           </div>
 
           {workspacePanel?.kind === "history" ? (

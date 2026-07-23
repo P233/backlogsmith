@@ -235,6 +235,41 @@
   padding: 18px var(--bs-page-gutter) 16px;
 }
 
+.bs-main__panes {
+  display: contents;
+}
+
+.bs-main__content[data-review="true"] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.bs-main__content[data-review="true"] .bs-main__panes {
+  display: grid;
+  grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
+  gap: 20px;
+  flex: 1;
+  min-height: 0;
+}
+
+.bs-main__content[data-review="true"] .bs-dashboard,
+.bs-main__content[data-review="true"] .bs-review-column {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+@media (max-width: 1080px) {
+  .bs-main__content[data-review="true"] .bs-main__panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bs-main__content[data-review="true"] .bs-dashboard {
+    display: none;
+  }
+}
+
 .bs-dashboard,
 .bs-workspace-panel[data-size="wide"] {
   --bs-content-font-micro: 10px;
