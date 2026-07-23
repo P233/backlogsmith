@@ -1,0 +1,1 @@
+export const MAX_CONSULTATION_TURNS = 200;

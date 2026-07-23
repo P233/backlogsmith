@@ -1,0 +1,79 @@
+:root {
+  color-scheme: light dark;
+  color: #171923;
+  background: #f4f5f8;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --bs-bg: #f4f5f8;
+  --bs-surface: #fff;
+  --bs-surface-raised: #eef0f5;
+  --bs-border: #c8ccd7;
+  --bs-border-soft: #dfe2e9;
+  --bs-text: #171923;
+  --bs-muted: #5f6472;
+  --bs-faint: #858b99;
+  --bs-accent: #4f64e8;
+  --bs-accent-hover: #4053d2;
+  --bs-accent-ink: #fff;
+  --bs-pass: #23845c;
+  --bs-pass-soft: rgb(35 132 92 / 10%);
+  --bs-pass-border: rgb(35 132 92 / 38%);
+  --bs-warn: #a96510;
+  --bs-warn-soft: rgb(169 101 16 / 9%);
+  --bs-warn-border: rgb(169 101 16 / 42%);
+  --bs-fail: #c84444;
+  --bs-running: var(--bs-accent);
+  --bs-overlay: rgb(244 245 248 / 94%);
+  --bs-hover: rgb(79 100 232 / 6%);
+  --bs-selected: rgb(79 100 232 / 11%);
+  --bs-selected-border: rgb(79 100 232 / 34%);
+  --bs-focus-ring: rgb(79 100 232 / 32%);
+  --bs-shadow: rgb(22 27 46 / 10%);
+  --bs-shadow-strong: rgb(22 27 46 / 18%);
+  --bs-danger-border: rgb(200 68 68 / 38%);
+  --bs-danger-bg: rgb(200 68 68 / 8%);
+  --bs-danger-text: #a92f2f;
+  --bs-content-max-width: 1180px;
+  --bs-content-font-micro: 11px;
+  --bs-content-font-caption: 12px;
+  --bs-content-font-small: 13px;
+  --bs-content-font-body: 14px;
+  --bs-content-font-lead: 15px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: #f1f3f8;
+    background: #0d0f14;
+    --bs-bg: #0d0f14;
+    --bs-surface: #141720;
+    --bs-surface-raised: #1c202b;
+    --bs-border: #3a4050;
+    --bs-border-soft: #292e3b;
+    --bs-text: #f1f3f8;
+    --bs-muted: #a7adba;
+    --bs-faint: #747b8b;
+    --bs-accent: #8b9cff;
+    --bs-accent-hover: #a4b0ff;
+    --bs-accent-ink: #0a0b10;
+    --bs-pass: #67c796;
+    --bs-pass-soft: rgb(103 199 150 / 12%);
+    --bs-pass-border: rgb(103 199 150 / 42%);
+    --bs-warn: #e0a957;
+    --bs-warn-soft: rgb(224 169 87 / 11%);
+    --bs-warn-border: rgb(224 169 87 / 46%);
+    --bs-fail: #f07878;
+    --bs-running: var(--bs-accent);
+    --bs-overlay: rgb(13 15 20 / 94%);
+    --bs-hover: rgb(139 156 255 / 7%);
+    --bs-selected: rgb(139 156 255 / 13%);
+    --bs-selected-border: rgb(139 156 255 / 38%);
+    --bs-focus-ring: rgb(139 156 255 / 38%);
+    --bs-shadow: rgb(0 0 0 / 28%);
+    --bs-shadow-strong: rgb(0 0 0 / 48%);
+    --bs-danger-border: rgb(240 120 120 / 42%);
+    --bs-danger-bg: rgb(240 120 120 / 10%);
+    --bs-danger-text: #ff9b9b;
+  }
+}

@@ -21,12 +21,13 @@
     "package:windows:canary": "bun run scripts/build-desktop.ts --target=windows-x64 --channel=canary",
     "lint": "eslint .",
     "test": "bun test",
+    "test:architecture": "bun test tests/architecture",
     "typecheck": "tsc --noEmit",
     "validate:headless": "bun run scripts/validate-codex.ts",
     "validate:discovery": "bun run scripts/validate-discovery.ts",
     "validate:planning": "bun run scripts/validate-planning.ts",
     "validate:dispatch": "bun run scripts/validate-dispatch.ts",
-    "check": "bun run lint && bun run typecheck && bun run test && bun run build:web"
+    "check": "bun run lint && bun run typecheck && bun run test:architecture && bun run test && bun run build:web"
   },
   "dependencies": {
     "@hugeicons/core-free-icons": "^4.2.2",

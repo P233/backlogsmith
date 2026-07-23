@@ -1,0 +1,104 @@
+.bs-composer-dock {
+  position: relative;
+  z-index: 8;
+  padding: 8px var(--bs-page-gutter) 16px;
+  border-top: 1px solid var(--bs-border-soft);
+  background: var(--bs-overlay);
+  box-shadow: 0 -12px 32px var(--bs-shadow);
+}
+
+.bs-composer {
+  display: grid;
+  width: min(var(--bs-content-max-width), 100%);
+  margin: 0 auto;
+  padding: 9px 12px 10px;
+  border: 1px solid var(--bs-border);
+  border-radius: 13px;
+  background: var(--bs-surface);
+  box-shadow: 0 10px 32px var(--bs-shadow);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.bs-composer:focus-within {
+  border-color: var(--bs-selected-border);
+  box-shadow: 0 0 0 3px var(--bs-focus-ring), 0 12px 36px var(--bs-shadow);
+}
+
+.bs-composer .bs-field textarea {
+  min-height: 42px;
+  max-height: 144px;
+  padding: 7px 0 9px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 15px;
+  resize: none;
+}
+
+.bs-composer__footer {
+  margin-top: 6px;
+}
+
+.bs-composer__footer > span {
+  color: var(--bs-muted);
+  font-size: 12px;
+}
+
+.bs-composer__footer .bs-button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+}
+
+.bs-composer__footer .bs-button svg {
+  width: 15px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+}
+
+.bs-spinner {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  border: 2px solid var(--bs-selected-border);
+  border-top-color: var(--bs-accent);
+  border-radius: 50%;
+  animation: bs-spin 800ms linear infinite;
+}
+
+.bs-plan-loading {
+  display: grid;
+  min-height: min(460px, calc(100vh - 220px));
+  place-content: center;
+  justify-items: center;
+  padding: 40px;
+  text-align: center;
+}
+
+.bs-plan-loading .bs-spinner {
+  width: 28px;
+  height: 28px;
+  margin-bottom: 10px;
+}
+
+.bs-plan-loading strong {
+  font-size: 18px;
+}
+
+.bs-plan-loading p {
+  max-width: 460px;
+  margin: 8px 0 0;
+  color: var(--bs-muted);
+  font-size: var(--bs-content-font-lead);
+  line-height: 1.55;
+}
+
+@keyframes bs-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}

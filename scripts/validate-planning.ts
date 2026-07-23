@@ -1,9 +1,16 @@
-import { AppStore } from "../src/bun/app-store";
-import { CodexAppServerClient } from "../src/bun/codex";
-import { CodexPlanner } from "../src/bun/codex-planner";
-import { PlanningService } from "../src/bun/planning-service";
-import { ProjectRegistryService } from "../src/bun/project-registry-service";
-import type { TaskItem } from "../src/shared/rpc";
+import { AppStore } from "../src/bun/infrastructure/database";
+import { CodexAppServerClient } from "../src/bun/infrastructure/agents/codex";
+import { CodexPlanner } from "../src/bun/infrastructure/agents/codex";
+import { PlanningService } from "../src/bun/modules/planning";
+import { ProjectRegistryService } from "../src/bun/modules/projects";
+import {
+  collectRepositoryContext,
+  collectRepositoryContextFingerprint,
+  compactRepositoryContext,
+  fingerprintRepositoryContext,
+  inspectRepository,
+} from "../src/bun/infrastructure/repository";
+import type { TaskItem } from "../src/shared/contracts";
 
 const projectPath = process.argv[2];
 if (!projectPath) {
@@ -13,8 +20,16 @@ if (!projectPath) {
 const store = new AppStore(":memory:");
 const client = new CodexAppServerClient();
 const planner = new CodexPlanner(client);
-const service = new PlanningService(store, planner, { debounceMs: 0 });
-const registered = await new ProjectRegistryService(store).register(projectPath);
+const service = new PlanningService(store, planner, {
+  collectContext: collectRepositoryContext,
+  collectContextFingerprint: collectRepositoryContextFingerprint,
+  compactContext: compactRepositoryContext,
+  debounceMs: 0,
+  fingerprintContext: fingerprintRepositoryContext,
+});
+const registered = await new ProjectRegistryService(store, {
+  inspect: inspectRepository,
+}).register(projectPath);
 const now = new Date().toISOString();
 const tasks: TaskItem[] = [
   {

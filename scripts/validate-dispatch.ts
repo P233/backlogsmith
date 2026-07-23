@@ -1,15 +1,18 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AppStore } from "../src/bun/app-store";
-import { CodexAppServerClient } from "../src/bun/codex";
-import { CodexDispatcher } from "../src/bun/codex-dispatcher";
-import { CodexReviewer } from "../src/bun/codex-reviewer";
-import { DispatchService } from "../src/bun/dispatch-service";
-import { ManagedWorktreeService } from "../src/bun/managed-worktree-service";
-import { ProjectRegistryService } from "../src/bun/project-registry-service";
-import { collectRepositoryContext } from "../src/bun/repository-context";
-import type { DispatchRecord, PlanRecord } from "../src/shared/rpc";
+import { AppStore } from "../src/bun/infrastructure/database";
+import { CodexAppServerClient } from "../src/bun/infrastructure/agents/codex";
+import { CodexDispatcher } from "../src/bun/infrastructure/agents/codex";
+import { CodexReviewer } from "../src/bun/infrastructure/agents/codex";
+import { DispatchService } from "../src/bun/modules/dispatch";
+import { ManagedWorktreeService } from "../src/bun/modules/dispatch";
+import { ProjectRegistryService } from "../src/bun/modules/projects";
+import {
+  collectRepositoryContext,
+  inspectRepository,
+} from "../src/bun/infrastructure/repository";
+import type { DispatchRecord, PlanRecord } from "../src/shared/contracts";
 
 async function run(command: string[]): Promise<string> {
   const child = Bun.spawn({
@@ -44,7 +47,9 @@ try {
   await run(["git", "-C", repositoryPath, "add", "validation.txt"]);
   await run(["git", "-C", repositoryPath, "commit", "-m", "Add dispatch validation fixture"]);
 
-  const registry = new ProjectRegistryService(store);
+  const registry = new ProjectRegistryService(store, {
+    inspect: inspectRepository,
+  });
   const registered = await registry.register(repositoryPath);
   const project = registered.selected;
   const context = await collectRepositoryContext(project);
@@ -120,6 +125,7 @@ try {
     new CodexDispatcher(client),
     new CodexReviewer(client),
     new ManagedWorktreeService(registry, managedRoot),
+    { collectContext: collectRepositoryContext },
   );
   let timeout: ReturnType<typeof setTimeout> | null = null;
   const terminalDispatch = new Promise<DispatchRecord>((resolve, reject) => {

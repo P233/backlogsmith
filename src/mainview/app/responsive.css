@@ -1,0 +1,105 @@
+@media (max-width: 980px) {
+  .bs-app {
+    grid-template-columns: 196px minmax(0, 1fr);
+  }
+
+  .bs-main {
+    --bs-page-gutter: 16px;
+  }
+
+  .bs-topbar {
+    padding: 0 16px;
+  }
+
+  .bs-topbar__location > span {
+    max-width: 220px;
+  }
+
+  .bs-topbar__revision {
+    display: none;
+  }
+
+  .bs-plan__header {
+    grid-template-columns: 1fr;
+  }
+
+  .bs-plan__toolbar {
+    padding-top: 0;
+    justify-items: start;
+  }
+
+  .bs-plan__metrics {
+    justify-content: flex-start;
+  }
+
+  .bs-package__run {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .bs-package__run-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .bs-status-panel__body {
+    width: min(520px, calc(100vw - 244px));
+  }
+
+  .bs-review__toolbar {
+    top: 4px;
+    align-items: start;
+  }
+
+  .bs-review__status {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bs-review__status > div:nth-child(3) {
+    border-left: 0;
+  }
+
+  .bs-merge-conflicts > header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .bs-merge-conflicts__actions {
+    justify-items: start;
+  }
+
+  .bs-merge-conflict__diffs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bs-merge-conflict__diffs > section {
+    border-top: 1px solid var(--bs-border-soft);
+    border-left: 0;
+  }
+
+  .bs-merge-conflict__diffs > section:first-child {
+    border-top: 0;
+  }
+
+  .bs-review-feedback__heading,
+  .bs-review-feedback__footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bs-button,
+  .bs-field input,
+  .bs-field textarea,
+  .bs-icon-button,
+  .bs-project-item,
+  .bs-review-feedback textarea,
+  .bs-task,
+  .bs-package {
+    transition: none;
+  }
+
+  .bs-spinner {
+    animation: none;
+  }
+}

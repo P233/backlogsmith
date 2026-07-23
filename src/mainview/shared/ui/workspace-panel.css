@@ -1,0 +1,38 @@
+.bs-workspace-panel {
+  position: absolute;
+  z-index: 7;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  width: min(430px, 100%);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  border-left: 1px solid var(--bs-border);
+  background: var(--bs-surface);
+  box-shadow: -24px 0 70px var(--bs-shadow-strong);
+}
+
+.bs-workspace-panel[data-size="wide"] {
+  width: min(560px, 100%);
+}
+
+.bs-workspace-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px;
+  border-bottom: 1px solid var(--bs-border-soft);
+}
+
+.bs-workspace-panel__header h2 {
+  margin: 4px 0 0;
+  font-size: 18px;
+}
+
+.bs-workspace-panel__body {
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+}

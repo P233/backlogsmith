@@ -146,6 +146,8 @@ the unsigned-build limitations.
 
 See [docs/validation.md](docs/validation.md) for current evidence and remaining release gates.
 
+See [docs/architecture.md](docs/architecture.md) for module ownership, dependency rules, project catalog lifecycle, and test layout.
+
 See [docs/mcp-workflow.md](docs/mcp-workflow.md) for the project MCP configuration, runtime prerequisites, and Bun-specific Wallaby fallback.
 
 See [docs/roadmap.md](docs/roadmap.md) for the worktree-aware V1 ownership model, milestones, acceptance criteria, and revised completion assessment.

@@ -7,24 +7,39 @@ import {
   Updater,
   Utils,
 } from "electrobun/bun";
-import type { BacklogSmithRPC } from "../shared/rpc";
-import { AppStore } from "./app-store";
-import { ApplicationService } from "./application-service";
-import { CodexAppServerClient } from "./codex";
-import { CodexConsultant } from "./codex-consultant";
-import { CodexDispatcher } from "./codex-dispatcher";
-import { CodexPlanner } from "./codex-planner";
-import { CodexReviewer } from "./codex-reviewer";
-import { createConfirmationDialog } from "./confirmation-dialog";
-import { DispatchService } from "./dispatch-service";
-import { ConsultationService } from "./consultation-service";
-import { ManagedWorktreeService } from "./managed-worktree-service";
-import { PlanningService } from "./planning-service";
-import { ProjectDiscoveryService } from "./project-discovery-service";
-import { ProjectRegistryService } from "./project-registry-service";
-import { TaskService } from "./task-service";
-import { openDirectoryInTerminal } from "./terminal";
-import { ValidationService } from "./validation-service";
+import type { BacklogSmithRPC } from "../shared/rpc/index";
+import { ApplicationService } from "./app";
+import {
+  CodexAppServerClient,
+  CodexConsultant,
+  CodexDispatcher,
+  CodexPlanner,
+  CodexReviewer,
+  resolveCodexCli,
+} from "./infrastructure/agents/codex";
+import { AppStore } from "./infrastructure/database";
+import {
+  createConfirmationDialog,
+  openDirectoryInTerminal,
+} from "./infrastructure/platform";
+import {
+  collectRepositoryContext,
+  collectRepositoryContextFingerprint,
+  compactRepositoryContext,
+  fingerprintRepositoryContext,
+  inspectRepository,
+  probeProject,
+} from "./infrastructure/repository";
+import { ConsultationService } from "./modules/consultation";
+import { ValidationService } from "./modules/diagnostics";
+import { DispatchService, ManagedWorktreeService } from "./modules/dispatch";
+import { TaskService } from "./modules/inbox";
+import { PlanningService } from "./modules/planning";
+import {
+  ProjectCatalogService,
+  ProjectDiscoveryService,
+  ProjectRegistryService,
+} from "./modules/projects";
 
 const DEV_SERVER_URL = "http://127.0.0.1:5183";
 const DEV_SERVER_RETRY_ATTEMPTS = 50;
@@ -61,13 +76,32 @@ async function getMainViewUrl(): Promise<string> {
 mkdirSync(Utils.paths.userData, { recursive: true });
 const store = new AppStore(join(Utils.paths.userData, "backlogsmith.sqlite"));
 const appServer = new CodexAppServerClient();
-const validationService = new ValidationService(store, appServer);
-const projectDiscoveryService = new ProjectDiscoveryService(appServer);
-const projectRegistryService = new ProjectRegistryService(store);
+const validationService = new ValidationService(store, appServer, {
+  probeProject,
+  resolveCodex: resolveCodexCli,
+});
+const projectDiscoveryService = new ProjectDiscoveryService(appServer, {
+  probe: probeProject,
+  resolveCodex: resolveCodexCli,
+});
+const projectRegistryService = new ProjectRegistryService(store, {
+  inspect: inspectRepository,
+});
+const projectCatalogService = new ProjectCatalogService(
+  store,
+  projectDiscoveryService,
+  projectRegistryService,
+);
 const taskService = new TaskService(store);
 const planningService = new PlanningService(
   store,
   new CodexPlanner(appServer),
+  {
+    collectContext: collectRepositoryContext,
+    collectContextFingerprint: collectRepositoryContextFingerprint,
+    compactContext: compactRepositoryContext,
+    fingerprintContext: fingerprintRepositoryContext,
+  },
 );
 const managedWorktreeService = new ManagedWorktreeService(
   projectRegistryService,
@@ -78,6 +112,7 @@ const dispatchService = new DispatchService(
   new CodexDispatcher(appServer),
   new CodexReviewer(appServer),
   managedWorktreeService,
+  { collectContext: collectRepositoryContext },
 );
 const consultationService = new ConsultationService(
   store,
@@ -86,11 +121,12 @@ const consultationService = new ConsultationService(
   {
     assertPackagePresentationIdle: (dispatchId) =>
       dispatchService.assertPackagePresentationIdle(dispatchId),
+    collectContextFingerprint: collectRepositoryContextFingerprint,
   },
 );
 const applicationService = new ApplicationService(
   store,
-  projectDiscoveryService,
+  projectCatalogService,
   projectRegistryService,
   taskService,
   planningService,
@@ -235,6 +271,7 @@ mainWindow.on("close", () => {
   }
   isClosing = true;
   planningService.stop();
+  const projectCatalogShutdown = projectCatalogService.prepareForShutdown();
   const validationShutdown = validationService.prepareForShutdown();
   const consultationShutdown = consultationService.prepareForShutdown(
     () => appServer.stop(),
@@ -243,6 +280,7 @@ mainWindow.on("close", () => {
     () => consultationShutdown,
   );
   void Promise.allSettled([
+    projectCatalogShutdown,
     validationShutdown,
     consultationShutdown,
     dispatchShutdown,

@@ -1,11 +1,17 @@
-import { CodexAppServerClient } from "../src/bun/codex";
-import { ProjectDiscoveryService } from "../src/bun/project-discovery-service";
-import { probeProject } from "../src/bun/project-probe";
+import {
+  CodexAppServerClient,
+  resolveCodexCli,
+} from "../src/bun/infrastructure/agents/codex";
+import { ProjectDiscoveryService } from "../src/bun/modules/projects";
+import { probeProject } from "../src/bun/infrastructure/repository";
 
 const requestedPath = process.argv[2];
 const client = new CodexAppServerClient();
 try {
-  const projects = await new ProjectDiscoveryService(client).discover();
+  const projects = await new ProjectDiscoveryService(client, {
+    probe: probeProject,
+    resolveCodex: resolveCodexCli,
+  }).discover();
   let requestedRepositoryFound: boolean | null = null;
   if (requestedPath) {
     const requested = await probeProject(requestedPath);

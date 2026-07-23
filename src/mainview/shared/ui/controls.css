@@ -1,0 +1,153 @@
+.bs-region-header,
+.bs-composer__footer,
+.bs-diagnostics__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.bs-region-header h1,
+.bs-region-header h2 {
+  margin: 4px 0 0;
+  font-size: 16px;
+  letter-spacing: -0.015em;
+}
+
+.bs-field {
+  display: grid;
+  gap: 7px;
+}
+
+.bs-field > span {
+  color: var(--bs-text);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.bs-field input,
+.bs-field textarea {
+  width: 100%;
+  border: 1px solid var(--bs-border);
+  border-radius: 9px;
+  outline: none;
+  color: var(--bs-text);
+  background: var(--bs-surface);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.bs-field input {
+  min-height: 42px;
+  padding: 0 12px;
+}
+
+.bs-field textarea {
+  min-height: 150px;
+  padding: 11px 12px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.bs-field input::placeholder,
+.bs-field textarea::placeholder {
+  color: var(--bs-faint);
+}
+
+.bs-field input:focus-visible,
+.bs-field textarea:focus-visible {
+  border-color: var(--bs-accent);
+  box-shadow: 0 0 0 3px var(--bs-focus-ring);
+}
+
+.bs-field input:disabled,
+.bs-field textarea:disabled {
+  opacity: 0.52;
+}
+
+.bs-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+  transition:
+    transform 120ms ease,
+    opacity 120ms ease,
+    border-color 120ms ease,
+    background 120ms ease;
+}
+
+.bs-button:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.bs-button svg {
+  flex: 0 0 auto;
+}
+
+.bs-button:focus-visible,
+.bs-project-item:focus-visible,
+.bs-icon-button:focus-visible,
+.bs-history-toggle:focus-visible,
+.bs-package__run-actions button:focus-visible,
+.bs-package-task > summary:focus-visible,
+.bs-package-inspector__technical > summary:focus-visible,
+.bs-plan__risks > summary:focus-visible,
+.bs-status-panel > summary:focus-visible,
+.bs-review__back:focus-visible,
+.bs-review-criterion__details > summary:focus-visible,
+.bs-review-criterion__manual > summary:focus-visible,
+.bs-review__agent-report summary:focus-visible,
+.bs-review-revisions summary:focus-visible,
+.bs-consultation details > summary:focus-visible,
+.bs-consultation select:focus-visible,
+.bs-consultation textarea:focus-visible,
+.bs-dispatch-dialog button:focus-visible,
+.bs-dispatch-dialog select:focus-visible,
+.bs-package-task textarea:focus-visible {
+  outline: 3px solid var(--bs-focus-ring);
+  outline-offset: 2px;
+}
+
+.bs-button:disabled,
+.bs-project-item:disabled,
+.bs-icon-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.bs-button--primary {
+  color: var(--bs-accent-ink);
+  background: var(--bs-accent);
+}
+
+.bs-button--primary:hover:not(:disabled) {
+  background: var(--bs-accent-hover);
+}
+
+.bs-button--secondary {
+  border-color: var(--bs-border);
+  color: var(--bs-text);
+  background: var(--bs-surface-raised);
+}
+
+.bs-button--ghost {
+  color: var(--bs-muted);
+  background: transparent;
+}
+
+.bs-error {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--bs-danger-border);
+  border-radius: 10px;
+  color: var(--bs-danger-text);
+  background: var(--bs-danger-bg);
+  font-size: 13px;
+}

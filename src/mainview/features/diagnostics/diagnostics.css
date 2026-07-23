@@ -1,0 +1,80 @@
+.bs-diagnostics__actions {
+  align-items: flex-start;
+}
+
+.bs-diagnostics__actions p {
+  margin: 0;
+  color: var(--bs-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.bs-diagnostics__actions > div {
+  display: flex;
+  gap: 7px;
+}
+
+.bs-check-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-top: 18px;
+}
+
+.bs-check {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--bs-border-soft);
+  border-radius: 10px;
+  background: var(--bs-surface);
+}
+
+.bs-check__indicator {
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--bs-muted);
+}
+
+.bs-check[data-status="pass"] .bs-check__indicator {
+  background: var(--bs-pass);
+}
+
+.bs-check[data-status="warn"] .bs-check__indicator {
+  background: var(--bs-warn);
+}
+
+.bs-check[data-status="fail"] .bs-check__indicator {
+  background: var(--bs-fail);
+}
+
+.bs-check[data-status="running"] .bs-check__indicator {
+  background: var(--bs-running);
+}
+
+.bs-check__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bs-check__header h3 {
+  margin: 0;
+  font-size: 11px;
+}
+
+.bs-check__header span {
+  color: var(--bs-muted);
+  font-size: 10px;
+}
+
+.bs-check__content > p {
+  margin: 5px 0 0;
+  color: var(--bs-muted);
+  font-size: 10px;
+  line-height: 1.45;
+}

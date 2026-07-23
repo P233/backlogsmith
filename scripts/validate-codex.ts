@@ -1,11 +1,18 @@
-import { AppStore } from "../src/bun/app-store";
-import { CodexAppServerClient } from "../src/bun/codex";
-import { ValidationService } from "../src/bun/validation-service";
+import { AppStore } from "../src/bun/infrastructure/database";
+import {
+  CodexAppServerClient,
+  resolveCodexCli,
+} from "../src/bun/infrastructure/agents/codex";
+import { probeProject } from "../src/bun/infrastructure/repository";
+import { ValidationService } from "../src/bun/modules/diagnostics";
 
 const projectPath = process.argv[2];
 const store = new AppStore(":memory:");
 const client = new CodexAppServerClient();
-const service = new ValidationService(store, client);
+const service = new ValidationService(store, client, {
+  probeProject,
+  resolveCodex: resolveCodexCli,
+});
 
 try {
   const snapshot = await service.run(projectPath ? { projectPath } : {});
