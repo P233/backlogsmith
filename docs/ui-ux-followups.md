@@ -52,6 +52,12 @@ Each mutation should trigger the same replan path `createTask` uses today.
 
 ## WS-K — Incremental / scoped replan (no board lock) and replan preview
 
+> Fully designed in [rfc-scoped-replan.md](rfc-scoped-replan.md) — a phased plan
+> (per-scope state → preview → scoped replan → optional concurrency) grounded in the
+> current engine, with the storage/concurrency blocker and the live-Codex
+> verification requirement spelled out. The summary below is the contract sketch.
+
+
 Today `replan()` takes `Record<string, never>` and applies immediately, and
 `PlanningState.status` is a single global flag, so any replan makes the whole board
 `inert` until it finishes (`PlanView.tsx` L202-207).
