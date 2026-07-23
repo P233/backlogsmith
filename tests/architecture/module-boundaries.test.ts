@@ -7,43 +7,25 @@ import { preProcessFile } from "typescript";
 
 const sourceRoot = fileURLToPath(new URL("../../src", import.meta.url));
 const repositoryRoot = resolve(sourceRoot, "..");
-
+const bunRoot = resolve(sourceRoot, "bun");
+const moduleTreeRoots = [
+  resolve(sourceRoot, "bun/app"),
+  resolve(sourceRoot, "bun/infrastructure"),
+  resolve(sourceRoot, "bun/modules"),
+  resolve(sourceRoot, "mainview/app"),
+  resolve(sourceRoot, "mainview/features"),
+  resolve(sourceRoot, "mainview/rpc"),
+  resolve(sourceRoot, "mainview/shared"),
+  resolve(sourceRoot, "shared/contracts"),
+  resolve(sourceRoot, "shared/rpc"),
+];
 const publicEntryRoots = [
-  "src/bun/app",
-  "src/bun/modules/consultation",
-  "src/bun/modules/diagnostics",
-  "src/bun/modules/dispatch",
-  "src/bun/modules/inbox",
-  "src/bun/modules/planning",
-  "src/bun/modules/projects",
-  "src/bun/modules/workspace",
-  "src/bun/infrastructure/agents/codex",
-  "src/bun/infrastructure/database",
-  "src/bun/infrastructure/platform",
-  "src/bun/infrastructure/repository",
-  "src/mainview/app",
-  "src/mainview/features/consultation",
-  "src/mainview/features/diagnostics",
-  "src/mainview/features/dispatch",
-  "src/mainview/features/inbox",
-  "src/mainview/features/planning",
-  "src/mainview/features/projects",
-  "src/mainview/rpc",
-  "src/mainview/shared",
-  "src/mainview/shared/ui",
-  "src/shared/contracts",
-  "src/shared/contracts/agents",
-  "src/shared/contracts/application",
-  "src/shared/contracts/consultation",
-  "src/shared/contracts/diagnostics",
-  "src/shared/contracts/dispatch",
-  "src/shared/contracts/inbox",
-  "src/shared/contracts/planning",
-  "src/shared/contracts/platform",
-  "src/shared/contracts/projects",
-  "src/shared/contracts/repository",
-  "src/shared/rpc",
-].map((path) => resolve(repositoryRoot, path));
+  ...new Bun.Glob("**/index.{ts,tsx}").scanSync({ cwd: sourceRoot }),
+]
+  .filter((path) => !path.split(sep).includes("__tests__"))
+  .map((path) => dirname(resolve(sourceRoot, path)))
+  .filter((root) => root !== bunRoot)
+  .sort();
 
 function isInside(file: string, directory: string): boolean {
   const path = relative(directory, file);
@@ -83,6 +65,55 @@ async function sourceFiles(): Promise<string[]> {
     files.push(resolve(sourceRoot, path));
   }
   return files.sort();
+}
+
+function findDependencyCycles(
+  edges: ReadonlyMap<string, ReadonlySet<string>>,
+  label: (node: string) => string = sourceLabel,
+): string[] {
+  const cycles = new Set<string>();
+  const completed = new Set<string>();
+  const active: string[] = [];
+  const activeNodes = new Set<string>();
+  const visit = (node: string): void => {
+    if (activeNodes.has(node)) {
+      const activeIndex = active.indexOf(node);
+      cycles.add(
+        [...active.slice(activeIndex), node]
+          .map(label)
+          .join(" -> "),
+      );
+      return;
+    }
+    if (completed.has(node)) {
+      return;
+    }
+    active.push(node);
+    activeNodes.add(node);
+    for (const target of edges.get(node) ?? []) {
+      visit(target);
+    }
+    active.pop();
+    activeNodes.delete(node);
+    completed.add(node);
+  };
+  for (const node of [...edges.keys()].sort()) {
+    visit(node);
+  }
+  return [...cycles].sort();
+}
+
+async function moduleImplementationRootsWithoutEntry(): Promise<string[]> {
+  const implementationRoots = new Set(
+    (await sourceFiles())
+      .filter((file) => !file.split(sep).includes("__tests__"))
+      .filter((file) => moduleTreeRoots.some((root) => isInside(file, root)))
+      .map(dirname),
+  );
+  return [...implementationRoots]
+    .filter((root) => !publicEntryRoots.some((entry) => isInside(root, entry)))
+    .map(sourceLabel)
+    .sort();
 }
 
 async function boundaryViolations(): Promise<string[]> {
@@ -164,33 +195,23 @@ async function domainDependencyCycles(): Promise<string[]> {
     }
   }
 
-  const cycles = new Set<string>();
-  const completed = new Set<string>();
-  const active: string[] = [];
-  const visit = (root: string): void => {
-    const activeIndex = active.indexOf(root);
-    if (activeIndex >= 0) {
-      cycles.add(
-        [...active.slice(activeIndex), root]
-          .map((item) => sourceLabel(item))
-          .join(" -> "),
-      );
-      return;
+  return findDependencyCycles(edges);
+}
+
+async function productionDependencyCycles(): Promise<string[]> {
+  const files = (await sourceFiles())
+    .filter((file) => !file.split(sep).includes("__tests__"));
+  const edges = new Map(files.map((file) => [file, new Set<string>()]));
+  for (const source of files) {
+    const preprocessed = preProcessFile(await readFile(source, "utf8"), true, true);
+    for (const imported of preprocessed.importedFiles) {
+      const target = resolveTypeScriptImport(source, imported.fileName);
+      if (target && edges.has(target)) {
+        edges.get(source)!.add(target);
+      }
     }
-    if (completed.has(root)) {
-      return;
-    }
-    active.push(root);
-    for (const target of edges.get(root) ?? []) {
-      visit(target);
-    }
-    active.pop();
-    completed.add(root);
-  };
-  for (const root of domainRoots) {
-    visit(root);
   }
-  return [...cycles].sort();
+  return findDependencyCycles(edges);
 }
 
 describe("module boundaries", () => {
@@ -198,20 +219,29 @@ describe("module boundaries", () => {
     expect(await boundaryViolations()).toEqual([]);
   });
 
-  test("keeps every declared public module entry present", () => {
-    expect(
-      publicEntryRoots
-        .filter((root) => !existsSync(join(root, "index.ts")))
-        .map(sourceLabel),
-    ).toEqual([]);
+  test("keeps every module implementation behind a public entry", async () => {
+    expect(await moduleImplementationRootsWithoutEntry()).toEqual([]);
   });
 
   test("keeps the application and domain module graph acyclic", async () => {
     expect(await domainDependencyCycles()).toEqual([]);
   });
 
+  test("keeps the production TypeScript graph acyclic", async () => {
+    expect(await productionDependencyCycles()).toEqual([]);
+  });
+
+  test("detects dependency cycles in the architecture gate", () => {
+    const edges = new Map<string, Set<string>>([
+      ["application", new Set(["domain"])],
+      ["domain", new Set(["application"])],
+    ]);
+    expect(findDependencyCycles(edges, (node) => node)).toEqual([
+      "application -> domain -> application",
+    ]);
+  });
+
   test("keeps backend tests colocated with every public module", () => {
-    const bunRoot = resolve(sourceRoot, "bun");
     expect(
       publicEntryRoots
         .filter((root) => isInside(root, bunRoot))
