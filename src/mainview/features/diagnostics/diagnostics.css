@@ -30,7 +30,7 @@
   gap: 10px;
   padding: 10px;
   border: 1px solid var(--bs-border-soft);
-  border-radius: 10px;
+  border-radius: var(--bs-radius);
   background: var(--bs-surface);
 }
 

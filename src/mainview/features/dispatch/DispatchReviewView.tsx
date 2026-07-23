@@ -559,24 +559,36 @@ export function DispatchReviewView({
       ) : null}
 
       {review?.status === "completed" || review?.status === "accepted" ? (
-        <div className="bs-review__evidence-grid">
-          <section>
-            <h2>Changed files</h2>
-            <ReviewList empty="No changed files were reported." items={review.changedFiles} />
-          </section>
-          <section>
-            <h2>Validation evidence</h2>
-            <ReviewList empty="No validation evidence was reported." items={review.validation} />
-          </section>
-          <section data-risk={review.gaps.length > 0}>
-            <h2>Reviewer-reported gaps</h2>
-            <ReviewList empty="No gaps were reported by the reviewer." items={review.gaps} />
-          </section>
-          <section data-risk={review.risks.length > 0}>
-            <h2>Risks</h2>
-            <ReviewList empty="No remaining risks were reported." items={review.risks} />
-          </section>
-        </div>
+        <details
+          className="bs-review__evidence"
+          open={review.gaps.length > 0 || review.risks.length > 0}
+        >
+          <summary>
+            Evidence &amp; validation
+            <span>
+              {review.changedFiles.length} files · {review.gaps.length} gaps ·{" "}
+              {review.risks.length} risks
+            </span>
+          </summary>
+          <div className="bs-review__evidence-grid">
+            <section>
+              <h2>Changed files</h2>
+              <ReviewList empty="No changed files were reported." items={review.changedFiles} />
+            </section>
+            <section>
+              <h2>Validation evidence</h2>
+              <ReviewList empty="No validation evidence was reported." items={review.validation} />
+            </section>
+            <section data-risk={review.gaps.length > 0}>
+              <h2>Reviewer-reported gaps</h2>
+              <ReviewList empty="No gaps were reported by the reviewer." items={review.gaps} />
+            </section>
+            <section data-risk={review.risks.length > 0}>
+              <h2>Risks</h2>
+              <ReviewList empty="No remaining risks were reported." items={review.risks} />
+            </section>
+          </div>
+        </details>
       ) : null}
 
       {dispatch.finalResponse ? (

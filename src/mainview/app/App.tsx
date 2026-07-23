@@ -10,12 +10,13 @@ import type {
   ValidationSnapshot,
   WorkPackage,
 } from "../../shared/contracts";
-import { AppIcon } from "../shared/ui";
+import { AppIcon, ConfirmationDialog, useConfirmation } from "../shared/ui";
 import type { WorkspacePanelState } from "../shared";
 import {
   CompletedPackages,
   DispatchDialog,
   DispatchReviewView,
+  InFlightTray,
   PackagePatchComposer,
   buildCompletedPackageDispatches,
   buildPackageViewModels,
@@ -30,6 +31,7 @@ import {
 import {
   HistorySidebar,
   TaskComposer,
+  type TaskPlacement,
   useInboxActions,
 } from "../features/inbox";
 import {
@@ -47,6 +49,7 @@ import {
   DiagnosticsPanel,
   useDiagnosticsActions,
 } from "../features/diagnostics";
+import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 import { useApplicationLifecycle } from "./use-application-lifecycle";
 
 function App() {
@@ -58,6 +61,12 @@ function App() {
   const historyToggleRef = useRef<HTMLButtonElement>(null);
   const exploreToggleRef = useRef<HTMLButtonElement>(null);
   const panelReturnFocusRef = useRef<HTMLElement | null>(null);
+  const {
+    confirm,
+    pending: pendingConfirmation,
+    resolvePending: resolveConfirmation,
+  } = useConfirmation();
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const closeWorkspacePanel = useCallback(() => {
     setWorkspacePanel(null);
@@ -81,6 +90,17 @@ function App() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [closeWorkspacePanel, workspacePanel]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
 
   const workspace = application?.workspace ?? null;
   const selectedRepositoryId = workspace?.project.repositoryId ?? null;
@@ -126,6 +146,7 @@ function App() {
     showReview: selectReview,
   } = useDispatchActions({
     applyApplication: setApplication,
+    confirm,
     currentPlan,
     historyToggleRef,
     setBusyAction,
@@ -363,6 +384,95 @@ function App() {
     });
   }, [workspace?.consultations]);
 
+  const taskPlacements = useMemo(() => {
+    const map = new Map<string, TaskPlacement[]>();
+    if (!currentPlan) {
+      return map;
+    }
+    currentPlan.packages.forEach((workPackage, index) => {
+      for (const taskId of workPackage.sourceTaskIds) {
+        const list = map.get(taskId) ?? [];
+        list.push({ index, title: workPackage.title });
+        map.set(taskId, list);
+      }
+    });
+    return map;
+  }, [currentPlan]);
+
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    if (!workspace) {
+      return [];
+    }
+    const commands: PaletteCommand[] = [
+      { id: "replan", group: "Plan", title: "Replan inbox", run: () => void replan() },
+      {
+        id: "explore",
+        group: "Plan",
+        title: "Explore repository with Codex",
+        run: openExplore,
+      },
+      {
+        id: "history",
+        group: "Plan",
+        title: "Open workspace history",
+        run: () => setWorkspacePanel({ kind: "history" }),
+      },
+    ];
+    const baseDirty = currentPlan?.repositoryDirty ?? false;
+    for (const row of plannedPackageRows) {
+      const hint = `${String(row.index + 1).padStart(2, "0")} · ${row.workPackage.title}`;
+      const dispatch = row.dispatch;
+      const active = dispatch?.status === "starting" ||
+        dispatch?.status === "running" ||
+        dispatch?.status === "cancelling";
+      commands.push({
+        id: `inspect:${row.workPackage.logicalId}`,
+        group: "Packages",
+        title: `Inspect ${row.workPackage.title}`,
+        hint,
+        run: () => inspectPackage(row.workPackage),
+      });
+      if (!dispatch && row.dependenciesReady && !baseDirty) {
+        commands.push({
+          id: `dispatch:${row.workPackage.logicalId}`,
+          group: "Packages",
+          title: `Dispatch ${row.workPackage.title}`,
+          hint,
+          run: () => dispatchPackage(row.workPackage),
+        });
+      }
+      if (dispatch?.threadId && !active) {
+        commands.push({
+          id: `review:${row.workPackage.logicalId}`,
+          group: "Packages",
+          title: `Review ${row.workPackage.title}`,
+          hint,
+          run: () => showReview(dispatch),
+        });
+      }
+      if (dispatch?.mergeStatus === "ready" && !baseDirty) {
+        commands.push({
+          id: `merge:${row.workPackage.logicalId}`,
+          group: "Packages",
+          title: `Merge ${row.workPackage.title}`,
+          hint,
+          run: () => void mergeDispatch(dispatch),
+        });
+      }
+    }
+    return commands;
+  }, [
+    currentPlan,
+    dispatchPackage,
+    inspectPackage,
+    mergeDispatch,
+    openExplore,
+    plannedPackageRows,
+    replan,
+    showReview,
+    workspace,
+  ]);
+
   return (
     <div className="bs-app">
       <ProjectSidebar
@@ -501,6 +611,21 @@ function App() {
             ) : (
               <section className="bs-dashboard" aria-labelledby="dashboard-heading">
                 <h1 className="bs-visually-hidden" id="dashboard-heading">Dashboard</h1>
+                <InFlightTray
+                  busy={isBusy && !projectNavigationBusy}
+                  dispatches={activeDispatches}
+                  onCancel={cancelDispatch}
+                  onInspect={(dispatch) => {
+                    const workPackage = currentPlan?.packages.find(
+                      (pkg) => pkg.logicalId === dispatch.packageLogicalId,
+                    );
+                    if (workPackage) {
+                      inspectPackage(workPackage);
+                    } else {
+                      showReview(dispatch);
+                    }
+                  }}
+                />
                 {!currentPlan && workspace && planningActive ? (
                   <div className="bs-plan-loading" role="status" aria-live="polite">
                     <span className="bs-spinner" aria-hidden="true" />
@@ -576,6 +701,7 @@ function App() {
           {workspacePanel?.kind === "history" ? (
             <HistorySidebar
               onClose={closeWorkspacePanel}
+              placements={taskPlacements}
               tasks={workspace?.tasks ?? []}
             />
           ) : workspacePanel?.kind === "consultation" ? (
@@ -649,6 +775,17 @@ function App() {
           workPackage={dispatchDialogPackage}
         />
       ) : null}
+
+      <ConfirmationDialog
+        onResolve={resolveConfirmation}
+        pending={pendingConfirmation}
+      />
+
+      <CommandPalette
+        commands={paletteCommands}
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+      />
     </div>
   );
 }

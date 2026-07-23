@@ -4,6 +4,7 @@
 @import "./features/projects/project-sidebar.css";
 @import "./app/shell.css";
 @import "./shared/ui/controls.css";
+@import "./shared/ui/confirm.css";
 @import "./features/inbox/composer.css";
 @import "./features/inbox/history.css";
 @import "./shared/ui/workspace-panel.css";
@@ -11,7 +12,9 @@
 @import "./features/planning/plan-base.css";
 @import "./features/dispatch/dialog.css";
 @import "./features/planning/plan.css";
+@import "./features/dispatch/stage-rail.css";
 @import "./features/planning/package-inspector.css";
 @import "./features/diagnostics/diagnostics.css";
 @import "./features/dispatch/review.css";
+@import "./app/palette.css";
 @import "./app/responsive.css";

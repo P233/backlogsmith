@@ -19,6 +19,7 @@ import {
 } from "../../shared";
 
 interface DispatchActionsOptions extends ApplicationActionSink {
+  confirm: (request: ConfirmationRequest) => Promise<boolean>;
   currentPlan: PlanRecord | null;
   historyToggleRef: RefObject<HTMLButtonElement | null>;
   visibleDispatches: DispatchRecord[];
@@ -26,6 +27,7 @@ interface DispatchActionsOptions extends ApplicationActionSink {
 
 export function useDispatchActions({
   applyApplication,
+  confirm,
   currentPlan,
   historyToggleRef,
   setBusyAction,
@@ -62,12 +64,12 @@ export function useDispatchActions({
   const requestConfirmation = useCallback(async (request: ConfirmationRequest) => {
     setError(null);
     try {
-      return (await desktopApi.confirmAction(request)).confirmed;
+      return await confirm(request);
     } catch (cause) {
       setError(errorMessage(cause));
       return false;
     }
-  }, [setError]);
+  }, [confirm, setError]);
 
   const dispatchPackage = useCallback((workPackage: WorkPackage) => {
     setError(null);

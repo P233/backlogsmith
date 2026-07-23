@@ -1,6 +1,8 @@
 export { CompletedPackages } from "./CompletedPackages";
 export { DispatchDialog } from "./DispatchDialog";
 export { DispatchReviewView } from "./DispatchReviewView";
+export { InFlightTray } from "./InFlightTray";
+export { StageRail } from "./StageRail";
 export { PackagePatchComposer } from "./PackagePatchComposer";
 export { useExecutionModels } from "./use-execution-models";
 export { useDispatchActions } from "./use-dispatch-actions";

@@ -24,8 +24,20 @@ import {
   currentDispatchActivity,
   getDispatchTaskProgress,
   isDispatchRevisionRetryable,
+  StageRail,
   type PackageViewModel,
 } from "../dispatch";
+
+const EXECUTE_META = {
+  dispatch: { label: "Dispatch", busyLabel: "Creating worktree…", icon: Rocket01Icon },
+  "retry-dispatch": { label: "Retry dispatch", busyLabel: "Retrying…", icon: RefreshIcon },
+  continue: { label: "Continue package", busyLabel: "Continuing…", icon: RefreshIcon },
+  "retry-revision": {
+    label: "Retry revision",
+    busyLabel: "Retrying revision…",
+    icon: RefreshIcon,
+  },
+};
 
 interface PlanViewProps {
   busy: boolean;
@@ -227,48 +239,50 @@ export const PlanView = memo(function PlanView({
           const readyToMerge = dispatch?.mergeStatus === "ready";
           const mergeRetryable = recovery?.kind === "retry_merge";
           const reviewAvailable = active || Boolean(dispatch?.threadId);
-          const alreadyDispatched = dispatch &&
-            !retryable &&
-            !continueable &&
-            !mergeRetryable &&
-            !revisionRetryable;
           const taskProgress = dispatch ? getDispatchTaskProgress(dispatch) : null;
           const inspected = inspectedPackageLogicalId === workPackage.logicalId;
           const dependencyTitles = workPackage.dependsOn.map(
             (id) => packageTitleById.get(id) ?? id,
           );
-          const dispatchLabel = busyPackageId === workPackage.id
-            ? "Creating worktree…"
-            : dispatch && busyRevisionDispatchId === dispatch.id
-              ? "Retrying revision…"
-              : !dispatch
-                ? "Dispatch"
-                : revisionRetryable
-                  ? "Retry revision"
-                  : continueable
-                    ? "Continue package"
-                  : retryable
-                    ? "Retry dispatch"
-                    : dispatch.mergedAt
-                      ? "Merged"
-                      : readyToMerge || mergeRetryable
-                        ? recovery?.label ?? "Merge"
-                        : "Dispatched";
-          const primaryActionIcon = !dispatch
-            ? Rocket01Icon
+          const executeKind = !dispatch
+            ? "dispatch"
             : revisionRetryable
-              ? RefreshIcon
+              ? "retry-revision"
               : continueable
-                ? RefreshIcon
-              : retryable
-                ? RefreshIcon
-                : dispatch.mergedAt
-                  ? CheckmarkCircle02Icon
-                  : readyToMerge
-                    ? GitMergeIcon
-                    : mergeRetryable
-                      ? GitMergeIcon
-                    : CheckmarkCircle02Icon;
+                ? "continue"
+                : retryable
+                  ? "retry-dispatch"
+                  : null;
+          const executeMeta = executeKind ? EXECUTE_META[executeKind] : null;
+          const executeBusy = busyPackageId === workPackage.id ||
+            Boolean(dispatch && busyRevisionDispatchId === dispatch.id);
+          const executeBlockedReason =
+            executeKind === "dispatch" || executeKind === "retry-dispatch"
+              ? !dependenciesReady
+                ? "Merge dependencies first"
+                : plan.repositoryDirty
+                  ? "Commit or stash the base worktree first"
+                  : null
+              : null;
+          const mergeKind = dispatch && !dispatch.mergedAt &&
+              (readyToMerge || mergeRetryable)
+            ? mergeRetryable
+              ? "retry-merge"
+              : "merge"
+            : null;
+          const mergeBlockedReason = mergeKind && plan.repositoryDirty
+            ? "Commit or stash the base worktree first"
+            : null;
+          const restingReason = !executeKind &&
+              !mergeKind &&
+              !active &&
+              dispatch &&
+              !dispatch.mergedAt &&
+              !reviewAvailable
+            ? recovery && recovery.label !== "No action available"
+              ? recovery.label
+              : "Awaiting your review"
+            : null;
 
           return (
             <article
@@ -295,6 +309,11 @@ export const PlanView = memo(function PlanView({
                   <h3>{workPackage.title}</h3>
                   <p>{workPackage.summary}</p>
                 </header>
+                <StageRail
+                  dependenciesReady={dependenciesReady}
+                  dispatch={dispatch}
+                  tone={displayState.tone}
+                />
                 <div className="bs-package__facts" aria-label="Package summary">
                   <span>{workPackage.tasks.length} tasks</span>
                   <span>{workPackage.executionMode}</span>
@@ -370,9 +389,6 @@ export const PlanView = memo(function PlanView({
                     </div>
                   </div>
                 ) : null}
-                {!dependenciesReady ? (
-                  <p className="bs-package__dependency-note">Merge dependencies first</p>
-                ) : null}
               </div>
               <div className="bs-package__actions">
                 <div>
@@ -386,37 +402,39 @@ export const PlanView = memo(function PlanView({
                     <AppIcon icon={InformationCircleIcon} />
                     <span>Details</span>
                   </button>
-                  <button
-                    className="bs-button bs-button--primary"
-                    type="button"
-                    disabled={
-                      busy ||
-                      active ||
-                      (
-                        !revisionRetryable &&
-                        !continueable &&
-                        (
-                          (Boolean(alreadyDispatched) && !readyToMerge && !mergeRetryable) ||
-                          !dependenciesReady ||
-                          plan.repositoryDirty
-                        )
-                      )
-                    }
-                    onClick={() => {
-                      if (dispatch && (readyToMerge || mergeRetryable)) {
-                        void onMerge(dispatch);
-                      } else if (dispatch && revisionRetryable) {
-                        void onRetryRevision(dispatch);
-                      } else if (dispatch && continueable) {
-                        void onContinue(dispatch);
-                      } else {
-                        onDispatch(workPackage);
-                      }
-                    }}
-                  >
-                    <AppIcon icon={primaryActionIcon} />
-                    <span>{dispatchLabel}</span>
-                  </button>
+                  {executeMeta ? (
+                    <button
+                      className="bs-button bs-button--primary"
+                      type="button"
+                      disabled={busy || active || executeBlockedReason !== null}
+                      title={executeBlockedReason ?? undefined}
+                      onClick={() => {
+                        if (executeKind === "retry-revision" && dispatch) {
+                          void onRetryRevision(dispatch);
+                        } else if (executeKind === "continue" && dispatch) {
+                          void onContinue(dispatch);
+                        } else {
+                          onDispatch(workPackage);
+                        }
+                      }}
+                    >
+                      <AppIcon icon={executeMeta.icon} />
+                      <span>{executeBusy ? executeMeta.busyLabel : executeMeta.label}</span>
+                    </button>
+                  ) : null}
+                  {mergeKind && dispatch ? (
+                    <button
+                      className="bs-button bs-button--merge"
+                      type="button"
+                      disabled={busy || mergeBlockedReason !== null}
+                      title={mergeBlockedReason ??
+                        "Make one verified commit and merge into the base worktree"}
+                      onClick={() => void onMerge(dispatch)}
+                    >
+                      <AppIcon icon={GitMergeIcon} />
+                      <span>{mergeKind === "retry-merge" ? "Retry merge" : "Merge"}</span>
+                    </button>
+                  ) : null}
                   {dispatch && reviewAvailable ? (
                     <button
                       className="bs-button bs-button--secondary"
@@ -446,6 +464,16 @@ export const PlanView = memo(function PlanView({
                     </button>
                   ) : null}
                 </div>
+                {executeBlockedReason || mergeBlockedReason || restingReason ? (
+                  <p
+                    className="bs-package__action-hint"
+                    data-tone={executeBlockedReason || mergeBlockedReason
+                      ? "warn"
+                      : "idle"}
+                  >
+                    {executeBlockedReason ?? mergeBlockedReason ?? restingReason}
+                  </p>
+                ) : null}
               </div>
             </article>
           );

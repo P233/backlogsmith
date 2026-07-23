@@ -5,11 +5,17 @@ import {
 import type { TaskItem } from "../../../shared/contracts";
 import { AppIcon, WorkspacePanel } from "../../shared/ui";
 
+export interface TaskPlacement {
+  index: number;
+  title: string;
+}
+
 interface TaskRowProps {
+  placements: TaskPlacement[];
   task: TaskItem;
 }
 
-function TaskRow({ task }: TaskRowProps) {
+function TaskRow({ placements, task }: TaskRowProps) {
   const isDone = task.status === "done";
   return (
     <article className="bs-task" data-status={task.status}>
@@ -29,6 +35,21 @@ function TaskRow({ task }: TaskRowProps) {
           </time>
         </div>
         <p>{task.content}</p>
+        {placements.length > 0 ? (
+          <div className="bs-task__placements">
+            <span className="bs-task__placements-label">Compiled into</span>
+            {placements.map((placement) => (
+              <span
+                className="bs-task__placement"
+                key={`${placement.index}:${placement.title}`}
+              >
+                {String(placement.index + 1).padStart(2, "0")} · {placement.title}
+              </span>
+            ))}
+          </div>
+        ) : task.status === "inbox" ? (
+          <p className="bs-task__unplaced">Not yet compiled into a package</p>
+        ) : null}
       </div>
     </article>
   );
@@ -36,11 +57,13 @@ function TaskRow({ task }: TaskRowProps) {
 
 interface HistorySidebarProps {
   onClose: () => void;
+  placements: Map<string, TaskPlacement[]>;
   tasks: TaskItem[];
 }
 
 export function HistorySidebar({
   onClose,
+  placements,
   tasks,
 }: HistorySidebarProps) {
   const openCount = tasks.filter((task) => task.status === "inbox").length;
@@ -60,7 +83,11 @@ export function HistorySidebar({
         {tasks.length > 0 ? (
           <div className="bs-task-list">
             {tasks.map((task) => (
-              <TaskRow key={task.id} task={task} />
+              <TaskRow
+                key={task.id}
+                placements={placements.get(task.id) ?? []}
+                task={task}
+              />
             ))}
           </div>
         ) : (

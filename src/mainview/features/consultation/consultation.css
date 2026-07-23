@@ -34,6 +34,7 @@
   border-radius: 6px;
   color: var(--bs-muted);
   background: var(--bs-surface-raised);
+  font-family: var(--bs-font-mono);
   font-size: 11px;
   line-height: 20px;
 }
@@ -58,7 +59,7 @@
   width: 100%;
   padding: 0 8px;
   border: 1px solid var(--bs-border);
-  border-radius: 8px;
+  border-radius: var(--bs-radius);
   color: var(--bs-text);
   background: var(--bs-surface);
   font: inherit;
@@ -74,7 +75,7 @@
 .bs-empty--consultation {
   min-height: 180px;
   border: 1px dashed var(--bs-border);
-  border-radius: 10px;
+  border-radius: var(--bs-radius);
 }
 
 .bs-consultation-turn {
@@ -93,6 +94,7 @@
 .bs-consultation-turn__question > span,
 .bs-consultation-turn__answer > span {
   color: var(--bs-faint);
+  font-family: var(--bs-font-mono);
   font-size: 11px;
   font-weight: 750;
   text-transform: uppercase;
@@ -103,7 +105,7 @@
   margin: 0;
   padding: 9px 10px;
   border: 1px solid var(--bs-border-soft);
-  border-radius: 9px;
+  border-radius: var(--bs-radius);
   color: var(--bs-text);
   background: var(--bs-surface-raised);
   font-size: 13px;
@@ -142,7 +144,7 @@
 
 .bs-consultation details {
   border: 1px solid var(--bs-border-soft);
-  border-radius: 8px;
+  border-radius: var(--bs-radius);
   background: var(--bs-surface);
 }
 
@@ -219,7 +221,7 @@
 .bs-consultation-evidence code {
   overflow-wrap: anywhere;
   color: var(--bs-text);
-  font-family: inherit;
+  font-family: var(--bs-font-mono);
   font-size: 11px;
   font-weight: 700;
 }
@@ -246,7 +248,7 @@
   gap: 8px;
   padding: 9px;
   border: 1px solid var(--bs-border-soft);
-  border-radius: 8px;
+  border-radius: var(--bs-radius);
   background: var(--bs-surface-raised);
 }
 
@@ -273,7 +275,7 @@
 .bs-consultation-turn__pending span {
   width: 7px;
   height: 7px;
-  border-radius: 999px;
+  border-radius: var(--bs-radius-pill);
   background: var(--bs-running);
   box-shadow: 0 0 0 4px var(--bs-selected);
 }
@@ -281,7 +283,7 @@
 .bs-consultation-turn__error {
   padding: 8px 9px;
   border: 1px solid var(--bs-danger-border);
-  border-radius: 8px;
+  border-radius: var(--bs-radius);
   color: var(--bs-danger-text);
   background: var(--bs-danger-bg);
   font-size: 12px;
@@ -312,7 +314,7 @@
   resize: none;
   padding: 9px 10px;
   border: 1px solid var(--bs-border);
-  border-radius: 9px;
+  border-radius: var(--bs-radius);
   color: var(--bs-text);
   background: var(--bs-surface-raised);
   font: inherit;

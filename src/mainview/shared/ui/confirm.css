@@ -1,0 +1,61 @@
+.bs-confirm-dialog {
+  width: min(440px, calc(100vw - 48px));
+  padding: 0;
+  border: 1px solid var(--bs-border);
+  border-radius: var(--bs-radius-lg);
+  color: var(--bs-text);
+  background: var(--bs-surface);
+  box-shadow: 0 24px 80px var(--bs-shadow-strong);
+}
+
+.bs-confirm-dialog::backdrop {
+  background: var(--bs-scrim);
+  backdrop-filter: blur(2px);
+}
+
+.bs-confirm-dialog__surface {
+  display: grid;
+  gap: 12px;
+  padding: 22px;
+}
+
+.bs-confirm-dialog h2 {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.bs-confirm-dialog p {
+  color: var(--bs-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.bs-confirm-dialog__warning {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--bs-warn-border);
+  border-radius: var(--bs-radius);
+  color: var(--bs-warn);
+  background: var(--bs-warn-soft);
+}
+
+.bs-confirm-dialog__warning svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.bs-confirm-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.bs-confirm-dialog[data-tone="danger"] .bs-confirm-dialog__confirm {
+  color: #fff;
+  background: var(--bs-fail);
+  box-shadow: none;
+}

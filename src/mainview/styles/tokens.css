@@ -2,9 +2,28 @@
   color-scheme: light dark;
   color: #171923;
   background: #f4f5f8;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--bs-font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+
+  /* typography */
+  --bs-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --bs-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  /* radius scale */
+  --bs-radius-sm: 8px;
+  --bs-radius: 11px;
+  --bs-radius-lg: 16px;
+  --bs-radius-pill: 999px;
+
+  /* brand identity (amber -> ember); shared across themes */
+  --bs-grad: linear-gradient(100deg, #ffc06b 0%, #f9a03f 40%, #f4693f 100%);
+  --bs-grad-ink: #2a1503;
+  --bs-glow: 0 10px 30px rgb(249 160 63 / 26%);
+  --bs-glow-strong: 0 14px 38px rgb(249 160 63 / 40%);
+  --bs-scrim: rgb(5 7 12 / 48%);
+
+  /* neutrals */
   --bs-bg: #f4f5f8;
   --bs-surface: #fff;
   --bs-surface-raised: #eef0f5;
@@ -13,9 +32,13 @@
   --bs-text: #171923;
   --bs-muted: #5f6472;
   --bs-faint: #858b99;
-  --bs-accent: #4f64e8;
-  --bs-accent-hover: #4053d2;
-  --bs-accent-ink: #fff;
+
+  /* brand accent (light) */
+  --bs-accent: #e07a1f;
+  --bs-accent-hover: #c76711;
+  --bs-accent-ink: #2a1802;
+
+  /* semantic status (kept distinct from the brand accent) */
   --bs-pass: #23845c;
   --bs-pass-soft: rgb(35 132 92 / 10%);
   --bs-pass-border: rgb(35 132 92 / 38%);
@@ -23,12 +46,14 @@
   --bs-warn-soft: rgb(169 101 16 / 9%);
   --bs-warn-border: rgb(169 101 16 / 42%);
   --bs-fail: #c84444;
-  --bs-running: var(--bs-accent);
+  --bs-running: #4f64e8;
+
+  /* accent-hue interaction tints (amber) */
   --bs-overlay: rgb(244 245 248 / 94%);
-  --bs-hover: rgb(79 100 232 / 6%);
-  --bs-selected: rgb(79 100 232 / 11%);
-  --bs-selected-border: rgb(79 100 232 / 34%);
-  --bs-focus-ring: rgb(79 100 232 / 32%);
+  --bs-hover: rgb(224 122 31 / 8%);
+  --bs-selected: rgb(224 122 31 / 13%);
+  --bs-selected-border: rgb(224 122 31 / 36%);
+  --bs-focus-ring: rgb(224 122 31 / 34%);
   --bs-shadow: rgb(22 27 46 / 10%);
   --bs-shadow-strong: rgb(22 27 46 / 18%);
   --bs-danger-border: rgb(200 68 68 / 38%);
@@ -54,9 +79,12 @@
     --bs-text: #f1f3f8;
     --bs-muted: #a7adba;
     --bs-faint: #747b8b;
-    --bs-accent: #8b9cff;
-    --bs-accent-hover: #a4b0ff;
-    --bs-accent-ink: #0a0b10;
+
+    /* brand accent (dark) — orange-leaning to stay clear of the yellow warn hue */
+    --bs-accent: #ff9e4d;
+    --bs-accent-hover: #ffb066;
+    --bs-accent-ink: #241503;
+
     --bs-pass: #67c796;
     --bs-pass-soft: rgb(103 199 150 / 12%);
     --bs-pass-border: rgb(103 199 150 / 42%);
@@ -64,16 +92,19 @@
     --bs-warn-soft: rgb(224 169 87 / 11%);
     --bs-warn-border: rgb(224 169 87 / 46%);
     --bs-fail: #f07878;
-    --bs-running: var(--bs-accent);
+    --bs-running: #8b9cff;
+
     --bs-overlay: rgb(13 15 20 / 94%);
-    --bs-hover: rgb(139 156 255 / 7%);
-    --bs-selected: rgb(139 156 255 / 13%);
-    --bs-selected-border: rgb(139 156 255 / 38%);
-    --bs-focus-ring: rgb(139 156 255 / 38%);
+    --bs-hover: rgb(255 158 77 / 9%);
+    --bs-selected: rgb(255 158 77 / 15%);
+    --bs-selected-border: rgb(255 158 77 / 40%);
+    --bs-focus-ring: rgb(255 158 77 / 40%);
     --bs-shadow: rgb(0 0 0 / 28%);
     --bs-shadow-strong: rgb(0 0 0 / 48%);
     --bs-danger-border: rgb(240 120 120 / 42%);
     --bs-danger-bg: rgb(240 120 120 / 10%);
     --bs-danger-text: #ff9b9b;
+    --bs-glow: 0 10px 30px rgb(249 160 63 / 20%);
+    --bs-glow-strong: 0 16px 40px rgb(249 160 63 / 34%);
   }
 }

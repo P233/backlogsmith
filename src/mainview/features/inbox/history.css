@@ -34,9 +34,10 @@
   gap: 4px;
   padding: 2px 6px;
   border: 1px solid var(--bs-border-soft);
-  border-radius: 999px;
+  border-radius: var(--bs-radius-pill);
   color: var(--bs-faint);
   background: var(--bs-surface-raised);
+  font-family: var(--bs-font-mono);
   font-size: 11px;
   font-weight: 700;
   line-height: 1.2;
@@ -51,6 +52,7 @@
 .bs-task__heading time {
   flex: 0 0 auto;
   color: var(--bs-faint);
+  font-family: var(--bs-font-mono);
   font-size: 11px;
   text-transform: uppercase;
 }
@@ -65,6 +67,42 @@
 
 .bs-task[data-status="done"] .bs-task__body > p {
   opacity: 0.66;
+}
+
+.bs-task__placements {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.bs-task__placements-label {
+  color: var(--bs-faint);
+  font-family: var(--bs-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.bs-task__placement {
+  overflow: hidden;
+  max-width: 220px;
+  padding: 2px 7px;
+  border: 1px solid var(--bs-selected-border);
+  border-radius: var(--bs-radius-pill);
+  color: var(--bs-accent);
+  background: var(--bs-selected);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bs-task__unplaced {
+  margin: 8px 0 0;
+  color: var(--bs-faint);
+  font-size: 11px;
+  font-style: italic;
 }
 
 .bs-empty {
@@ -88,7 +126,7 @@
 .bs-empty--dashboard {
   min-height: 250px;
   border: 1px dashed var(--bs-border);
-  border-radius: 12px;
+  border-radius: var(--bs-radius-lg);
 }
 
 .bs-empty--error .bs-button {

@@ -1,0 +1,95 @@
+.bs-stage-rail {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bs-stage-rail__step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 7px;
+  align-items: center;
+  min-width: 0;
+  position: relative;
+}
+
+.bs-stage-rail__step::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--bs-border-soft);
+}
+
+.bs-stage-rail__step:first-child::before {
+  left: 5px;
+  width: calc(100% - 5px);
+}
+
+.bs-stage-rail__dot {
+  position: relative;
+  z-index: 1;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--bs-radius-pill);
+  background: var(--bs-border);
+  box-shadow: 0 0 0 3px var(--bs-surface);
+}
+
+.bs-stage-rail__label {
+  overflow: hidden;
+  color: var(--bs-faint);
+  font-family: var(--bs-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.bs-stage-rail__step[data-state="done"] .bs-stage-rail__dot {
+  background: var(--bs-accent);
+}
+
+.bs-stage-rail__step[data-state="done"]::before {
+  background: var(--bs-accent);
+}
+
+.bs-stage-rail__step[data-state="active"] .bs-stage-rail__dot {
+  background: var(--bs-accent);
+  box-shadow: 0 0 0 3px var(--bs-surface), 0 0 0 6px var(--bs-selected);
+}
+
+.bs-stage-rail__step[data-state="active"] .bs-stage-rail__label {
+  color: var(--bs-text);
+}
+
+.bs-stage-rail__step[data-state="blocked"] .bs-stage-rail__dot {
+  background: var(--bs-warn);
+}
+
+.bs-stage-rail__step[data-state="blocked"] .bs-stage-rail__label {
+  color: var(--bs-warn);
+}
+
+.bs-stage-rail[data-tone="running"] .bs-stage-rail__step[data-state="active"] .bs-stage-rail__dot {
+  background: var(--bs-running);
+}
+
+.bs-stage-rail[data-tone="pass"] .bs-stage-rail__step[data-state="active"] .bs-stage-rail__dot {
+  background: var(--bs-pass);
+}
+
+.bs-stage-rail[data-tone="warn"] .bs-stage-rail__step[data-state="active"] .bs-stage-rail__dot {
+  background: var(--bs-warn);
+}
+
+.bs-stage-rail[data-tone="fail"] .bs-stage-rail__step[data-state="active"] .bs-stage-rail__dot {
+  background: var(--bs-fail);
+}

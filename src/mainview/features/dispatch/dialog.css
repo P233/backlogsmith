@@ -4,14 +4,14 @@
   padding: 0;
   overflow: auto;
   border: 0;
-  border-radius: 14px;
+  border-radius: var(--bs-radius-lg);
   color: var(--bs-text);
   background: transparent;
   box-shadow: 0 24px 70px var(--bs-shadow-strong);
 }
 
 .bs-dispatch-dialog::backdrop {
-  background: rgb(5 7 12 / 48%);
+  background: var(--bs-scrim);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
 }
@@ -36,6 +36,7 @@
 
 .bs-dispatch-dialog__header span {
   color: var(--bs-faint);
+  font-family: var(--bs-font-mono);
   font-size: var(--bs-content-font-micro);
   font-weight: 750;
   letter-spacing: 0.05em;
@@ -64,7 +65,7 @@
   margin-top: 13px;
   padding: 9px 10px;
   border: 1px solid var(--bs-danger-border);
-  border-radius: 8px;
+  border-radius: var(--bs-radius);
   color: var(--bs-danger-text);
   background: var(--bs-danger-bg);
   font-size: var(--bs-content-font-caption);
@@ -100,7 +101,7 @@
   min-height: 38px;
   padding: 0 10px;
   border: 1px solid var(--bs-border);
-  border-radius: 9px;
+  border-radius: var(--bs-radius);
   color: var(--bs-text);
   background: var(--bs-surface-raised);
 }
